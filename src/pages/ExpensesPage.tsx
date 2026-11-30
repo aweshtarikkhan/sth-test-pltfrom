@@ -350,23 +350,14 @@ export default function ExpensesPage({ session }: { session: any }) {
     setCustomItems((prev) => prev.filter((item) => item.id !== id));
   };
 
-  // Outstation DA Calculation
-  const calculatedDaAmount = () => {
-    if (daMode === 'direct') {
-      return parseFloat(daCustomAmount) || 0;
-    }
-    const rate = parseFloat(daDailyRate) || 0;
-    return tripDays * rate;
-  };
-
   // Outstation Gross Auto-Sum Calculation
   const valTravel = parseFloat(travelAmount) || 0;
   const valHotel = parseFloat(hotelAmount) || 0;
   const valFood = parseFloat(foodAmount) || 0;
   const valOther = parseFloat(otherAmount) || 0;
   const valCustomTotal = customItems.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
-  const valDA = calculatedDaAmount();
-  const calculatedOutstationGross = Math.round((valTravel + valHotel + valFood + valOther + valCustomTotal + valDA) * 100) / 100;
+  const valDA = 0;
+  const calculatedOutstationGross = Math.round((valTravel + valHotel + valFood + valOther + valCustomTotal) * 100) / 100;
 
   // Validate File (Max 2MB, JPG, JPEG, PNG, BMP, WEBP, PDF; GIF strictly disallowed)
   const validateReceiptFile = (file: File): { valid: boolean; error?: string } => {
@@ -473,7 +464,7 @@ export default function ExpensesPage({ session }: { session: any }) {
         at: exp.paid_at,
         actor: 'Business HR',
         role: 'hr',
-        action: 'Paid / Disbursed',
+        action: 'Paid',
         details: `${exp.payment_method ? `Via ${exp.payment_method}` : 'Settled'}${exp.payment_ref_no ? ` • Ref: ${exp.payment_ref_no}` : ''}`,
       });
     }
@@ -946,7 +937,7 @@ export default function ExpensesPage({ session }: { session: any }) {
         if (calculatedOutstationGross <= 0) {
           toast({
             title: 'Amount Required',
-            description: 'Please enter at least one expense amount (Travel, Hotel, Food, Other, Custom, or DA).',
+            description: 'Please enter at least one expense amount (Travel, Hotel, Food, Other, or Custom).',
             variant: 'destructive',
           });
           setSubmitting(false);
@@ -1049,7 +1040,7 @@ export default function ExpensesPage({ session }: { session: any }) {
         };
 
         const customSummaryParts = serializedCustomItems.map((c) => `${c.name}: ₹${c.amount}`);
-        const summaryDesc = `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) | Travel: ₹${valTravel}, Hotel: ₹${valHotel}, Food: ₹${valFood}, Other: ₹${valOther}${customSummaryParts.length > 0 ? `, ${customSummaryParts.join(', ')}` : ''}, DA: ₹${valDA}${outPurpose.trim() ? ` — ${outPurpose.trim()}` : ''}`;
+        const summaryDesc = `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) | Travel: ₹${valTravel}, Hotel: ₹${valHotel}, Food: ₹${valFood}, Other: ₹${valOther}${customSummaryParts.length > 0 ? `, ${customSummaryParts.join(', ')}` : ''}${outPurpose.trim() ? ` — ${outPurpose.trim()}` : ''}`;
 
         const newOutEntry = {
           id: editingEntryId || `out_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1066,11 +1057,9 @@ export default function ExpensesPage({ session }: { session: any }) {
           updated_at: nowIso,
         };
 
-        const targetOutCard = editingExpense || findOpenDraftCard('outstation', outStartDate);
-
-        if (targetOutCard) {
-          const prevEntries = getNormalizedEntries(targetOutCard);
-          const nextEntries = editingExpense && editingEntryId
+        if (editingExpense) {
+          const prevEntries = getNormalizedEntries(editingExpense);
+          const nextEntries = editingEntryId
             ? prevEntries.map((item) => (item.id === editingEntryId ? { ...item, ...newOutEntry, created_at: item.created_at || nowIso } : item))
             : [...prevEntries, newOutEntry];
 
@@ -1079,25 +1068,25 @@ export default function ExpensesPage({ session }: { session: any }) {
             at: nowIso,
             actor: employee.name || 'Employee',
             role: 'employee',
-            action: editingExpense ? 'Outstation Trip Edited' : 'Added Trip to Monthly Outstation Card',
-            details: `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) • ₹${calculatedOutstationGross.toLocaleString('en-IN')} • Sheet Total: ₹${Number(summaryFields.amount).toLocaleString('en-IN')}`,
+            action: 'Outstation Trip Edited',
+            details: `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) • ₹${calculatedOutstationGross.toLocaleString('en-IN')}`,
           };
 
           const { error } = await supabase
             .from('employee_expenses' as any)
             .update({
               ...summaryFields,
-              status: targetOutCard.status,
-              activity_history: [...getExpenseTimeline(targetOutCard), historyEntry],
+              status: editingExpense.status,
+              activity_history: [...getExpenseTimeline(editingExpense), historyEntry],
               updated_at: nowIso,
             })
-            .eq('id', targetOutCard.id)
+            .eq('id', editingExpense.id)
             .in('status', ['submitted', 'draft']);
           if (error) throw error;
 
           toast({
-            title: editingExpense ? 'Outstation Trip Updated!' : 'Added to Same Monthly Outstation Card!',
-            description: `${nextEntries.length} trip${nextEntries.length > 1 ? 's' : ''} in Outstation card • Sheet Total: ₹${Number(summaryFields.amount).toLocaleString('en-IN')}.`,
+            title: 'Outstation Expense Updated!',
+            description: `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) • ₹${Number(summaryFields.amount).toLocaleString('en-IN')}.`,
           });
         } else {
           const summaryFields = buildParentSummaryPayload('outstation', [newOutEntry], outStartDate);
@@ -1105,23 +1094,30 @@ export default function ExpensesPage({ session }: { session: any }) {
             at: nowIso,
             actor: employee.name || 'Employee',
             role: 'employee',
-            action: 'Monthly Outstation Card Started (Draft)',
+            action: 'Outstation Expense Submitted for Approval',
             details: `${outFromCity.trim()} → ${outToCity.trim()} (${tripDays} Days) • ₹${calculatedOutstationGross.toLocaleString('en-IN')}`,
           };
 
-          const { error } = await supabase.from('employee_expenses' as any).insert({
-            org_id: employee.org_id,
-            employee_id: employee.id,
-            ...summaryFields,
-            status: 'draft',
-            activity_history: [historyEntry],
-            updated_at: nowIso,
-          });
+          const { data: insertedOut, error } = await supabase
+            .from('employee_expenses' as any)
+            .insert({
+              org_id: employee.org_id,
+              employee_id: employee.id,
+              ...summaryFields,
+              status: 'submitted',
+              activity_history: [historyEntry],
+              updated_at: nowIso,
+            })
+            .select('id, claim_number')
+            .single();
           if (error) throw error;
 
+          const claimNo = (insertedOut as any)?.claim_number;
           toast({
-            title: 'Monthly Outstation Card Created (Draft)!',
-            description: `₹${calculatedOutstationGross.toLocaleString('en-IN')} (${outFromCity} → ${outToCity}) saved. You can add more trips to this card anytime using "+ Add Entry".`,
+            title: 'Outstation Expense Submitted for Approval!',
+            description: claimNo
+              ? `Claim #${claimNo} (${outFromCity} → ${outToCity} • ₹${calculatedOutstationGross.toLocaleString('en-IN')}) sent to HR for approval.`
+              : `₹${calculatedOutstationGross.toLocaleString('en-IN')} (${outFromCity} → ${outToCity}) sent to HR for approval.`,
           });
         }
       }
@@ -1306,7 +1302,7 @@ export default function ExpensesPage({ session }: { session: any }) {
       case 'approved':
         return <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-100 font-semibold text-[11px]">Approved</Badge>;
       case 'paid':
-        return <Badge className="bg-blue-100 text-blue-800 border-blue-300 hover:bg-blue-100 font-semibold text-[11px]">Paid / Disbursed</Badge>;
+        return <Badge className="bg-blue-100 text-blue-800 border-blue-300 hover:bg-blue-100 font-semibold text-[11px]">Paid</Badge>;
       case 'rejected':
         return <Badge className="bg-rose-100 text-rose-800 border-rose-300 hover:bg-rose-100 font-semibold text-[11px]">Rejected</Badge>;
       default:
@@ -1429,9 +1425,9 @@ export default function ExpensesPage({ session }: { session: any }) {
 
         <Card className="bg-white border-slate-200 shadow-sm">
           <CardContent className="p-4">
-            <p className="text-xs font-medium text-blue-600 uppercase">Settled / Paid</p>
+            <p className="text-xs font-medium text-blue-600 uppercase">Paid</p>
             <h3 className="text-xl font-bold text-blue-700 mt-0.5">₹{totalPaid.toLocaleString('en-IN')}</h3>
-            <p className="text-[11px] text-slate-400 mt-1">{totalDistanceKM > 0 ? `${totalDistanceKM.toFixed(1)} KM logged` : 'Disbursed'}</p>
+            <p className="text-[11px] text-slate-400 mt-1">{totalDistanceKM > 0 ? `${totalDistanceKM.toFixed(1)} KM logged` : 'Paid'}</p>
           </CardContent>
         </Card>
       </div>
@@ -1615,7 +1611,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                       {/* Footer Actions */}
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {exp.status === 'draft' && (
+                          {exp.status === 'draft' && exp.expense_type !== 'outstation' && (
                             <Button
                               variant="outline"
                               size="sm"
@@ -1742,7 +1738,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                         <div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 gap-1 font-semibold text-[11px]">
-                              <Plane className="h-3 w-3" /> Outstation Monthly
+                              <Plane className="h-3 w-3" /> {entryCount > 1 ? 'Outstation Monthly' : 'Outstation'}
                             </Badge>
                             <Badge className="bg-slate-100 text-slate-700 border-slate-200 text-[10px] font-bold">
                               {entryCount} {entryCount === 1 ? 'Trip' : 'Trips'}
@@ -1861,7 +1857,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
-                        {exp.status === 'draft' && (
+                        {exp.status === 'draft' && exp.expense_type !== 'outstation' && (
                           <Button
                             variant="outline"
                             size="sm"
@@ -2030,19 +2026,16 @@ export default function ExpensesPage({ session }: { session: any }) {
                 </Badge>
               </div>
 
-              {!editingExpense && (() => {
-                const openDraft = findOpenDraftCard(
-                  claimType === 'local' ? 'travel_km' : 'outstation',
-                  claimType === 'local' ? localDate : outStartDate
-                );
+              {!editingExpense && claimType === 'local' && (() => {
+                const openDraft = findOpenDraftCard('travel_km', localDate);
                 if (!openDraft) return null;
                 const existingCount = getNormalizedEntries(openDraft).length;
                 return (
                   <div className="px-3 py-2 rounded-xl bg-orange-50/90 border border-orange-200 text-xs text-orange-900 flex items-center justify-between gap-2">
                     <span>
                       This entry will be added to this month's existing{' '}
-                      <strong>{claimType === 'local' ? 'Local Monthly Card' : 'Outstation Monthly Card'}</strong>{' '}
-                      ({existingCount} {claimType === 'local' ? 'entries' : 'trips'} already saved).
+                      <strong>Local Monthly Card</strong>{' '}
+                      ({existingCount} entries already saved).
                     </span>
                     <Badge className="bg-white text-orange-700 border-orange-300 shrink-0 font-bold">
                       ₹{Number(openDraft.amount || 0).toLocaleString('en-IN')}
@@ -2758,71 +2751,6 @@ export default function ExpensesPage({ session }: { session: any }) {
                   )}
                 </div>
 
-                {/* Sub-Card 6: DA (Daily Allowance) */}
-                <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Coins className="h-4 w-4 text-amber-700" />
-                      <span className="font-bold text-xs text-amber-950">6. DA (Daily Allowance)</span>
-                    </div>
-                    <div className="flex items-center gap-1 bg-amber-100 p-0.5 rounded text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setDaMode('per_day')}
-                        className={`px-2 py-0.5 rounded font-semibold ${daMode === 'per_day' ? 'bg-white text-amber-900 shadow-xs' : 'text-amber-700'}`}
-                      >
-                        Per Day Rate
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDaMode('direct')}
-                        className={`px-2 py-0.5 rounded font-semibold ${daMode === 'direct' ? 'bg-white text-amber-900 shadow-xs' : 'text-amber-700'}`}
-                      >
-                        Direct Amount
-                      </button>
-                    </div>
-                  </div>
-
-                  {daMode === 'per_day' ? (
-                    <div className="grid grid-cols-3 gap-2 items-center">
-                      <div>
-                        <Label className="text-[11px] text-amber-900">Trip Days</Label>
-                        <Input value={`${tripDays} Days`} disabled className="mt-1 h-8 text-xs bg-amber-100/50 font-bold text-amber-950" />
-                      </div>
-                      <div>
-                        <Label className="text-[11px] text-amber-900">DA Rate (₹ / Day)</Label>
-                        <Input
-                          type="number"
-                          min="0"
-                          value={daDailyRate}
-                          onChange={(e) => setDaDailyRate(e.target.value)}
-                          className="mt-1 h-8 text-xs font-bold bg-white"
-                        />
-                      </div>
-                      <div>
-                        <Label className="text-[11px] text-amber-900">Total DA (₹)</Label>
-                        <Input
-                          value={`₹${valDA.toFixed(2)}`}
-                          disabled
-                          className="mt-1 h-8 text-xs bg-amber-100/50 font-bold text-amber-950"
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <Label className="text-[11px] text-amber-900">Direct DA Amount (₹)</Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        placeholder="e.g. 2000"
-                        value={daCustomAmount}
-                        onChange={(e) => setDaCustomAmount(e.target.value)}
-                        className="mt-1 h-8 text-xs font-bold bg-white"
-                      />
-                    </div>
-                  )}
-                </div>
-
                 {/* Real-time Outstation Summary Card */}
                 <div className="p-4 bg-gradient-to-r from-indigo-50 to-emerald-50 border border-indigo-200 rounded-xl space-y-2">
                   <div className="flex items-center justify-between">
@@ -2851,7 +2779,6 @@ export default function ExpensesPage({ session }: { session: any }) {
                         </span>
                       ) : null;
                     })}
-                    {valDA > 0 && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium">DA: ₹{valDA}</span>}
                   </div>
                 </div>
               </div>
@@ -2868,17 +2795,16 @@ export default function ExpensesPage({ session }: { session: any }) {
               >
                 {submitting ? (
                   <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> {editingExpense ? 'Updating Entry...' : 'Adding to Card...'}
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> {editingExpense ? 'Updating Entry...' : claimType === 'outstation' ? 'Submitting for Approval...' : 'Adding to Card...'}
                   </>
                 ) : editingExpense ? (
                   'Save Entry Changes'
-                ) : findOpenDraftCard(
-                    claimType === 'local' ? 'travel_km' : 'outstation',
-                    claimType === 'local' ? localDate : outStartDate
-                  ) ? (
-                  `Add Entry to Monthly ${claimType === 'local' ? 'Local' : 'Outstation'} Card`
+                ) : claimType === 'outstation' ? (
+                  'Submit for Approval'
+                ) : findOpenDraftCard('travel_km', localDate) ? (
+                  'Add Entry to Monthly Local Card'
                 ) : (
-                  `Create Monthly ${claimType === 'local' ? 'Local' : 'Outstation'} Card (Draft)`
+                  'Create Monthly Local Card (Draft)'
                 )}
               </Button>
             </DialogFooter>
@@ -2900,7 +2826,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                 <Receipt className="h-5 w-5 text-orange-600" />
               )}
               {selectedDetailRecord?.expense_type === 'outstation'
-                ? 'Outstation Monthly Card & History'
+                ? (getNormalizedEntries(selectedDetailRecord).length > 1 ? 'Outstation Monthly Card & History' : 'Outstation Expense & History')
                 : selectedDetailRecord?.expense_type === 'travel_km'
                 ? 'Local Monthly Card & History'
                 : 'Expense Claim Details & History'}
@@ -2948,7 +2874,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                         Draft — Generated upon submission to HR
                       </span>
                     )}
-                    {selectedDetailRecord.status === 'draft' && (
+                    {selectedDetailRecord.status === 'draft' && selectedDetailRecord.expense_type !== 'outstation' && (
                       <Button
                         type="button"
                         size="sm"
@@ -3302,22 +3228,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                               </div>
                             ))}
 
-                          {/* 5. DA */}
-                          <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Coins className="h-4 w-4 text-amber-600 shrink-0" />
-                              <div>
-                                <span className="font-bold text-slate-800">DA (Daily Allowance)</span>
-                                <p className="text-[11px] text-slate-500">
-                                  {items?.da?.days || details?.trip_days || 1} Days
-                                  {items?.da?.daily_rate ? ` @ ₹${items.da.daily_rate}/day` : ''}
-                                </p>
+                          {/* 5. DA (only shown for legacy records with DA > 0) */}
+                          {(items?.da?.amount || 0) > 0 && (
+                            <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <Coins className="h-4 w-4 text-amber-600 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">DA (Daily Allowance)</span>
+                                  <p className="text-[11px] text-slate-500">
+                                    {items?.da?.days || details?.trip_days || 1} Days
+                                    {items?.da?.daily_rate ? ` @ ₹${items.da.daily_rate}/day` : ''}
+                                  </p>
+                                </div>
                               </div>
+                              <span className="font-bold text-slate-900">
+                                ₹{(items?.da?.amount || 0).toLocaleString('en-IN')}
+                              </span>
                             </div>
-                            <span className="font-bold text-slate-900">
-                              ₹{(items?.da?.amount || 0).toLocaleString('en-IN')}
-                            </span>
-                          </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -3377,7 +3305,7 @@ export default function ExpensesPage({ session }: { session: any }) {
 
               {/* Edit / Lock Footer */}
               <DialogFooter className="pt-1 flex items-center justify-between sm:justify-between gap-2 flex-wrap">
-                {selectedDetailRecord.status === 'draft' ? (
+                {selectedDetailRecord.status === 'draft' && selectedDetailRecord.expense_type !== 'outstation' ? (
                   <Button
                     type="button"
                     onClick={() => openAddEntryToCard(selectedDetailRecord)}

@@ -6,6 +6,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { format } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
 import { resolveCurrentEmployee, getCachedBusinessName, getCachedOrganization, getCachedEmployee, saveEmployeeCache, clearEmployeeCache } from '@/lib/employee-utils';
+import { checkOrgSubscriptionStatus } from '@/lib/subscription-check';
 import { captureAccurateLocation } from '@/lib/geo-utils';
 import { computeShiftStatus } from '@/lib/shift-utils';
 import logoImg from '@/assets/logo.png';
@@ -99,6 +100,23 @@ export default function DashboardLayout() {
         });
         navigate('/login');
         return;
+      }
+
+      // Check if organization subscription has expired
+      if (empData.org_id) {
+        const subStatus = await checkOrgSubscriptionStatus(empData.org_id);
+        if (subStatus.isExpired) {
+          setEmployee(null);
+          clearEmployeeCache();
+          await supabase.auth.signOut();
+          toast({
+            title: 'Subscription Expired',
+            description: subStatus.message || "Your organization's subscription has expired. Please contact your administrator to renew the plan.",
+            variant: 'destructive',
+          });
+          navigate('/login?expired=true');
+          return;
+        }
       }
 
       setEmployee(empData);
@@ -404,8 +422,21 @@ export default function DashboardLayout() {
     setUnreadLeaves(0);
   };
 
-  const hasTaskAccess = Boolean(employee?.task_access ?? employee?.has_task_access ?? employee?.salary_structure?.task_access ?? employee?.salary_structure?.has_task_access ?? false);
-  const hasExpenseAccess = Boolean(employee?.expense_access ?? employee?.has_expense_access ?? employee?.salary_structure?.expense_access ?? employee?.salary_structure?.has_expense_access ?? false);
+  const orgPrefs = (organization as any)?.invoice_preferences || (employee as any)?.organization?.invoice_preferences || {};
+  const orgTaskEnabled = orgPrefs.task_management_enabled === true && Number(orgPrefs.task_employee_limit || 0) > 0;
+  const orgExpenseEnabled = orgPrefs.expense_management_enabled === true && Number(orgPrefs.expense_employee_limit || 0) > 0;
+
+  const hasTaskAccess = orgTaskEnabled && Boolean(employee?.task_access ?? employee?.has_task_access ?? employee?.salary_structure?.task_access ?? employee?.salary_structure?.has_task_access ?? false);
+  const hasExpenseAccess = orgExpenseEnabled && Boolean(employee?.expense_access ?? employee?.has_expense_access ?? employee?.salary_structure?.expense_access ?? employee?.salary_structure?.has_expense_access ?? false);
+
+  useEffect(() => {
+    if (!employee) return;
+    if (location.pathname === '/tasks' && !hasTaskAccess) {
+      navigate('/dashboard', { replace: true });
+    } else if (location.pathname === '/expenses' && !hasExpenseAccess) {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [employee, location.pathname, hasTaskAccess, hasExpenseAccess, navigate]);
 
   // Dynamic 4th slot logic requested by user:
   // - If employee has access to both -> Tasks

@@ -147,7 +147,7 @@ export async function resolveCurrentEmployee(sessionOrUser: any): Promise<any> {
         try {
           const { data: orgData } = await supabase
             .from('organizations')
-            .select('id, name, logo_url, weekly_offs')
+            .select('id, name, logo_url, weekly_offs, invoice_preferences')
             .eq('id', emp.org_id)
             .maybeSingle();
           if (orgData) {

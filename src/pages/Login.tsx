@@ -1,19 +1,28 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
-import { Building2, Eye, EyeOff } from 'lucide-react';
+import { Building2, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 import { resolveCurrentEmployee, clearEmployeeCache } from '@/lib/employee-utils';
+import { checkOrgSubscriptionStatus } from '@/lib/subscription-check';
 
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [subscriptionError, setSubscriptionError] = useState<string | null>(null);
   const { toast } = useToast();
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('expired') === 'true') {
+      setSubscriptionError("Your organization's subscription has expired. Please contact your administrator to renew the plan.");
+    }
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,6 +30,7 @@ export default function Login() {
 
     // Clear any previous stale employee cache before authenticating
     clearEmployeeCache();
+    setSubscriptionError(null);
 
     const clean = email.trim().toLowerCase();
     const attEmail = clean.startsWith('attendance_') ? clean : `attendance_${clean}`;
@@ -65,6 +75,22 @@ export default function Login() {
           setLoading(false);
           return;
         }
+
+        // Check if organization subscription has expired
+        const subStatus = await checkOrgSubscriptionStatus(emp.org_id);
+        if (subStatus.isExpired) {
+          await supabase.auth.signOut();
+          clearEmployeeCache();
+          const expiredMsg = subStatus.message || "Your organization's subscription has expired. Please contact your administrator to renew the plan.";
+          setSubscriptionError(expiredMsg);
+          toast({
+            title: 'Subscription Expired',
+            description: expiredMsg,
+            variant: 'destructive',
+          });
+          setLoading(false);
+          return;
+        }
       } catch (linkErr) {
         console.warn('Initial employee resolve error:', linkErr);
       }
@@ -83,6 +109,16 @@ export default function Login() {
           <CardDescription className="dark:text-slate-400">Sign in to manage your attendance</CardDescription>
         </CardHeader>
         <CardContent>
+          {subscriptionError && (
+            <div className="mb-4 p-3.5 bg-destructive/10 border border-destructive/30 rounded-xl text-destructive text-sm flex items-start gap-3 animate-in fade-in">
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-destructive" />
+              <div className="space-y-1">
+                <p className="font-semibold text-xs uppercase tracking-wider">Access Revoked</p>
+                <p className="text-xs leading-relaxed text-destructive/90">{subscriptionError}</p>
+              </div>
+            </div>
+          )}
+
           <form onSubmit={handleLogin} className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="email" className="dark:text-slate-300">Email address</Label>
