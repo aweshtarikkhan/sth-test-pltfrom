@@ -309,6 +309,7 @@ export default function Dashboard({ session }: { session: any }) {
           const ds = r.attendance_date;
           if (ds) {
             const existing = attMap[ds] || {};
+            const hrStatus = r.override_status || r.status;
             attMap[ds] = {
               ...existing,
               id: existing.id || r.id,
@@ -316,8 +317,10 @@ export default function Dashboard({ session }: { session: any }) {
               employee_id: r.employee_id,
               clock_in_time: existing.clock_in_time || r.clock_in_time,
               clock_out_time: existing.clock_out_time || r.clock_out_time,
-              status: existing.status || r.override_status || r.status,
-              override_status: r.override_status,
+              status: hrStatus || existing.status,
+              override_status: r.override_status || (hrStatus ? hrStatus : existing.override_status),
+              hr_note: r.hr_note || existing.hr_note,
+              notes: r.notes || existing.notes,
             };
           }
         });
@@ -361,6 +364,11 @@ export default function Dashboard({ session }: { session: any }) {
           if (rMap[ds]) {
             // Approved regularization is ALWAYS Present!
             p++;
+            return;
+          }
+
+          if (isWeekOff || isHol) {
+            // Holidays and weekly offs are not counted as present or absent
             return;
           }
 

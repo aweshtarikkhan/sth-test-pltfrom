@@ -120,7 +120,7 @@ export default function DashboardLayout() {
       }
 
       setEmployee(empData);
-      const resolvedOrg = empData.organization;
+      let resolvedOrg = empData.organization;
       if (resolvedOrg?.name) {
         setOrganization(resolvedOrg);
         setBusinessName(resolvedOrg.name);
@@ -131,10 +131,27 @@ export default function DashboardLayout() {
           .eq('id', empData.org_id)
           .maybeSingle();
         if (orgData) {
+          resolvedOrg = orgData;
           setOrganization(orgData);
           setBusinessName(orgData.name || '');
           saveEmployeeCache(empData, orgData);
         }
+      }
+
+      if (
+        (empData.wage_type === 'daily' || empData.wage_type === 'hourly') &&
+        resolvedOrg?.daily_wages_enabled === false
+      ) {
+        setEmployee(null);
+        clearEmployeeCache();
+        await supabase.auth.signOut();
+        toast({
+          title: 'Daily Worker Portal Disabled',
+          description: 'Your company has turned off the Daily Worker Portal. Please contact your administrator.',
+          variant: 'destructive',
+        });
+        navigate('/login?daily_wage_off=true');
+        return;
       }
 
       const { data: notifs } = await supabase
@@ -423,8 +440,10 @@ export default function DashboardLayout() {
   };
 
   const orgPrefs = (organization as any)?.invoice_preferences || (employee as any)?.organization?.invoice_preferences || {};
-  const orgTaskEnabled = orgPrefs.task_management_enabled === true && Number(orgPrefs.task_employee_limit || 0) > 0;
-  const orgExpenseEnabled = orgPrefs.expense_management_enabled === true && Number(orgPrefs.expense_employee_limit || 0) > 0;
+  const taskNotExpired = !orgPrefs.task_management_expires_at || new Date(orgPrefs.task_management_expires_at).getTime() > Date.now();
+  const expenseNotExpired = !orgPrefs.expense_management_expires_at || new Date(orgPrefs.expense_management_expires_at).getTime() > Date.now();
+  const orgTaskEnabled = orgPrefs.task_management_enabled === true && Number(orgPrefs.task_employee_limit || 0) > 0 && taskNotExpired;
+  const orgExpenseEnabled = orgPrefs.expense_management_enabled === true && Number(orgPrefs.expense_employee_limit || 0) > 0 && expenseNotExpired;
 
   const hasTaskAccess = orgTaskEnabled && Boolean(employee?.task_access ?? employee?.has_task_access ?? employee?.salary_structure?.task_access ?? employee?.salary_structure?.has_task_access ?? false);
   const hasExpenseAccess = orgExpenseEnabled && Boolean(employee?.expense_access ?? employee?.has_expense_access ?? employee?.salary_structure?.expense_access ?? employee?.salary_structure?.has_expense_access ?? false);

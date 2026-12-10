@@ -21,6 +21,8 @@ export default function Login() {
     const params = new URLSearchParams(window.location.search);
     if (params.get('expired') === 'true') {
       setSubscriptionError("Your organization's subscription has expired. Please contact your administrator to renew the plan.");
+    } else if (params.get('daily_wage_off') === 'true') {
+      setSubscriptionError("Your company has turned off the Daily Worker Portal. Please contact your administrator.");
     }
   }, []);
 
@@ -74,6 +76,32 @@ export default function Login() {
           });
           setLoading(false);
           return;
+        }
+
+        // Block daily/hourly wagers if organization has turned off Daily Wages System
+        if (emp.wage_type === 'daily' || emp.wage_type === 'hourly') {
+          let dailyWagesEnabled = emp.organization?.daily_wages_enabled;
+          if (dailyWagesEnabled === undefined && emp.org_id) {
+            const { data: orgRow } = await supabase
+              .from('organizations')
+              .select('daily_wages_enabled')
+              .eq('id', emp.org_id)
+              .maybeSingle();
+            dailyWagesEnabled = (orgRow as any)?.daily_wages_enabled;
+          }
+          if (dailyWagesEnabled === false) {
+            await supabase.auth.signOut();
+            clearEmployeeCache();
+            const offMsg = "Your company has turned off the Daily Worker Portal. Please contact your administrator.";
+            setSubscriptionError(offMsg);
+            toast({
+              title: 'Daily Worker Portal Disabled',
+              description: offMsg,
+              variant: 'destructive',
+            });
+            setLoading(false);
+            return;
+          }
         }
 
         // Check if organization subscription has expired

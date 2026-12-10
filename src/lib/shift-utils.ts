@@ -83,18 +83,24 @@ export function getEffectiveAttendanceStatus(
   isRegularized: boolean = false
 ): 'present' | 'late' | 'half_day' | 'absent' | 'holiday' | 'approved_leave' | 'paid_leave' {
   if (!record) return 'absent';
-  if (isRegularized || record.is_regularized || record.override_status === 'present' || record.status === 'present') return 'present';
-  
-  if (record.status === 'holiday' || record.status === 'approved_leave' || record.status === 'paid_leave') {
+  if (isRegularized || record.is_regularized || record.override_status === 'present') return 'present';
+
+  const explicitOverride = record.override_status || (record.hr_note === 'hr_override' || record.notes === 'hr_override' ? record.status : undefined);
+  if (explicitOverride === 'absent' || explicitOverride === 'lwp' || explicitOverride === 'ncns' || record.status === 'absent' || record.status === 'lwp' || record.status === 'ncns') {
+    return 'absent';
+  }
+  if (explicitOverride === 'holiday' || record.status === 'holiday') return 'holiday';
+  if (record.status === 'present') return 'present';
+
+  if (record.status === 'approved_leave' || record.status === 'paid_leave') {
     return record.status;
   }
   if (record.status === 'half_day' || record.status === 'half-day') return 'half_day';
   if (record.status === 'late') return 'late';
-  
+
   if (record.clock_in_time) {
     return computeShiftStatus(record.clock_in_time, shift);
   }
 
-  if (record.status === 'present') return 'present';
   return record.status || 'absent';
 }

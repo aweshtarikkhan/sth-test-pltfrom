@@ -130,6 +130,11 @@ export default function ExpensesPage({ session }: { session: any }) {
     car: 8.00,
     auto: 5.00,
   });
+  const [advanceAllotment, setAdvanceAllotment] = useState<{
+    allotted_amount: number;
+    remaining_balance: number;
+    threshold_amount: number;
+  } | null>(null);
 
   // Filters
   const [selectedMonth, setSelectedMonth] = useState(() => format(new Date(), 'yyyy-MM'));
@@ -144,8 +149,39 @@ export default function ExpensesPage({ session }: { session: any }) {
   const [submitMonthDialogOpen, setSubmitMonthDialogOpen] = useState(false);
   const [submittingMonth, setSubmittingMonth] = useState(false);
   
-  // Claim Type: null (Step 1 choose) | 'local' | 'outstation'
-  const [claimType, setClaimType] = useState<'local' | 'outstation' | null>(null);
+  // Claim Type: null (Step 1 choose) | 'local' | 'outstation' | 'others'
+  const [claimType, setClaimType] = useState<'local' | 'outstation' | 'others' | null>(null);
+
+  // ================= Form Fields - OTHERS (Multiple Entries) =================
+  interface OtherExpenseDraft {
+    id: string;
+    title: string;
+    date: string;
+    amount: string;
+    description: string;
+    file: File | null;
+    existingReceiptUrl: string | null;
+  }
+  const createEmptyOtherEntry = (): OtherExpenseDraft => ({
+    id: `oth_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: '',
+    date: format(new Date(), 'yyyy-MM-dd'),
+    amount: '',
+    description: '',
+    file: null,
+    existingReceiptUrl: null,
+  });
+  const [othersEntries, setOthersEntries] = useState<OtherExpenseDraft[]>(() => [createEmptyOtherEntry()]);
+  const addOtherEntry = () => setOthersEntries((prev) => [...prev, createEmptyOtherEntry()]);
+  const updateOtherEntry = (id: string, patch: Partial<OtherExpenseDraft>) => {
+    setOthersEntries((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+  const removeOtherEntry = (id: string) => {
+    setOthersEntries((prev) => (prev.length > 1 ? prev.filter((item) => item.id !== id) : prev));
+  };
+  const calculatedOthersTotal = Math.round(
+    othersEntries.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0) * 100
+  ) / 100;
 
   // ================= Form Fields - LOCAL =================
   const [localVehicle, setLocalVehicle] = useState<'bike' | 'car' | 'auto'>('bike');
@@ -153,6 +189,9 @@ export default function ExpensesPage({ session }: { session: any }) {
   const [localFrom, setLocalFrom] = useState('');
   const [localTo, setLocalTo] = useState('');
   const [localKM, setLocalKM] = useState<string>('');
+  const [localFare, setLocalFare] = useState<string>('');
+  const [localTransportMode, setLocalTransportMode] = useState<string>('Cab');
+  const [localTransportModeOther, setLocalTransportModeOther] = useState<string>('');
   const [localPurpose, setLocalPurpose] = useState('');
   const [localReceiptFile, setLocalReceiptFile] = useState<File | null>(null);
   const [existingLocalReceiptUrl, setExistingLocalReceiptUrl] = useState<string | null>(null);
@@ -235,6 +274,13 @@ export default function ExpensesPage({ session }: { session: any }) {
       const bName = empData.organization?.name || getCachedBusinessName();
       if (bName) setBusinessName(bName);
 
+      const orgPrefs = (empData.organization as any)?.invoice_preferences || {};
+      if (orgPrefs.advance_payment_enabled && orgPrefs.advance_payment_allotments?.[empData.id]) {
+        setAdvanceAllotment(orgPrefs.advance_payment_allotments[empData.id]);
+      } else {
+        setAdvanceAllotment(null);
+      }
+
       // 1. Fetch Vehicle Rates for Org
       if (empData.org_id) {
         const { data: rates } = await supabase
@@ -282,9 +328,12 @@ export default function ExpensesPage({ session }: { session: any }) {
   };
 
   // Local Travel Real-time Calculation
-  const currentLocalRate = vehicleRates[localVehicle] || (localVehicle === 'car' ? 8.00 : localVehicle === 'auto' ? 5.00 : 3.50);
+  const currentLocalRate = localVehicle === 'auto' ? 0 : (vehicleRates[localVehicle] || (localVehicle === 'car' ? 8.00 : 3.50));
   const parsedLocalKM = parseFloat(localKM) || 0;
-  const calculatedLocalAmount = Math.round(parsedLocalKM * currentLocalRate * 100) / 100;
+  const parsedLocalFare = parseFloat(localFare) || 0;
+  const calculatedLocalAmount = localVehicle === 'auto'
+    ? Math.round(parsedLocalFare * 100) / 100
+    : Math.round(parsedLocalKM * currentLocalRate * 100) / 100;
 
   // Outstation Trip Days Calculation
   const calculateTripDays = () => {
@@ -522,7 +571,7 @@ export default function ExpensesPage({ session }: { session: any }) {
       const vehicleLabels: Record<string, string> = {
         bike: 'Bike (2-Wheeler)',
         car: 'Car (4-Wheeler)',
-        auto: 'Cab / Auto',
+        auto: 'Public Transport',
       };
       return {
         category_name: sorted.length === 1 ? `Local Travel (${vehicleLabels[first.vehicle_type] || first.vehicle_type || 'Bike'})` : 'Local Travel (Monthly Sheet)',
@@ -699,7 +748,7 @@ export default function ExpensesPage({ session }: { session: any }) {
         setDaMode('per_day');
         setDaDailyRate(items.da?.daily_rate !== undefined && items.da?.daily_rate !== null ? String(items.da.daily_rate) : '500');
       }
-    } else {
+    } else if (exp.expense_type === 'travel_km') {
       setClaimType('local');
       const vType = targetEntry.vehicle_type === 'car' || targetEntry.vehicle_type === 'auto' ? targetEntry.vehicle_type : 'bike';
       setLocalVehicle(vType);
@@ -707,8 +756,32 @@ export default function ExpensesPage({ session }: { session: any }) {
       setLocalFrom(targetEntry.travel_from || '');
       setLocalTo(targetEntry.travel_to || '');
       setLocalKM(targetEntry.distance_km ? String(targetEntry.distance_km) : '');
+      setLocalFare(vType === 'auto' && targetEntry.amount ? String(targetEntry.amount) : '');
+      const savedMode = targetEntry.transport_mode || 'Cab';
+      const presetModes = ['Cab', 'Auto', 'Bus', 'Metro', 'Train'];
+      if (presetModes.includes(savedMode)) {
+        setLocalTransportMode(savedMode);
+        setLocalTransportModeOther('');
+      } else {
+        setLocalTransportMode('Other');
+        setLocalTransportModeOther(savedMode);
+      }
       setLocalPurpose(targetEntry.description || '');
       setExistingLocalReceiptUrl(targetEntry.receipt_url || null);
+    } else {
+      setClaimType('others');
+      const entriesToEdit = normalized.length > 0 ? normalized : [targetEntry];
+      setOthersEntries(
+        entriesToEdit.map((item: any, idx: number) => ({
+          id: item.id || `oth_edit_${idx}_${Date.now()}`,
+          title: item.title || item.category_name || exp.category_name || '',
+          date: item.expense_date || exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
+          amount: item.amount ? String(item.amount) : exp.amount ? String(exp.amount) : '',
+          description: item.description || exp.description || '',
+          file: null,
+          existingReceiptUrl: item.receipt_url || exp.receipt_url || null,
+        }))
+      );
     }
 
     setSelectedDetailRecord(null);
@@ -793,7 +866,26 @@ export default function ExpensesPage({ session }: { session: any }) {
           return;
         }
 
-        if (!parsedLocalKM || parsedLocalKM <= 0) {
+        if (localVehicle === 'auto') {
+          if (localTransportMode === 'Other' && !localTransportModeOther.trim()) {
+            toast({
+              title: 'Transport Mode Required',
+              description: 'Please enter which public transport mode you used.',
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+          if (!parsedLocalFare || parsedLocalFare <= 0) {
+            toast({
+              title: 'Fare Amount Required',
+              description: 'Please enter a valid fare amount (₹) for Public Transport.',
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+        } else if (!parsedLocalKM || parsedLocalKM <= 0) {
           toast({
             title: 'Invalid Distance',
             description: 'Please enter a valid travel distance in kilometers (KM).',
@@ -811,19 +903,31 @@ export default function ExpensesPage({ session }: { session: any }) {
         const vehicleLabels: Record<string, string> = {
           bike: 'Bike (2-Wheeler)',
           car: 'Car (4-Wheeler)',
-          auto: 'Cab / Auto',
+          auto: 'Public Transport',
         };
+
+        const effectiveTransportMode =
+          localVehicle === 'auto'
+            ? localTransportMode === 'Other'
+              ? localTransportModeOther.trim()
+              : localTransportMode
+            : null;
 
         const newLocalEntry = {
           id: editingEntryId || `loc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           expense_date: localDate,
           vehicle_type: localVehicle,
+          transport_mode: effectiveTransportMode,
           distance_km: parsedLocalKM,
           rate_per_km: currentLocalRate,
           amount: calculatedLocalAmount,
           travel_from: localFrom.trim() || null,
           travel_to: localTo.trim() || null,
-          description: localPurpose.trim() || `Local travel by ${vehicleLabels[localVehicle] || localVehicle}`,
+          description:
+            localPurpose.trim() ||
+            (effectiveTransportMode
+              ? `Local travel by Public Transport (${effectiveTransportMode})`
+              : `Local travel by ${vehicleLabels[localVehicle] || localVehicle}`),
           receipt_url: uploadedUrl,
           created_at: editingEntryId ? undefined : nowIso,
           updated_at: nowIso,
@@ -1120,6 +1224,145 @@ export default function ExpensesPage({ session }: { session: any }) {
               : `₹${calculatedOutstationGross.toLocaleString('en-IN')} (${outFromCity} → ${outToCity}) sent to HR for approval.`,
           });
         }
+      } else if (claimType === 'others') {
+        for (let i = 0; i < othersEntries.length; i++) {
+          const entry = othersEntries[i];
+          const amt = parseFloat(entry.amount) || 0;
+          if (!entry.title.trim()) {
+            toast({
+              title: `Entry #${i + 1}: Title Required`,
+              description: 'Please enter an expense title or category for every entry.',
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+          if (!entry.date) {
+            toast({
+              title: `Entry #${i + 1}: Date Required`,
+              description: 'Please select an expense date for every entry.',
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+          if (amt <= 0) {
+            toast({
+              title: `Entry #${i + 1}: Valid Amount Required`,
+              description: 'Please enter an amount greater than ₹0 for every entry.',
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+        }
+
+        const uploadedUrls = await Promise.all(
+          othersEntries.map((entry) =>
+            entry.file ? uploadReceipt(entry.file, 'others') : Promise.resolve(entry.existingReceiptUrl || null)
+          )
+        );
+
+        const serializedEntries = othersEntries.map((entry, idx) => {
+          const cleanTitle = entry.title.trim();
+          const amt = Math.round((parseFloat(entry.amount) || 0) * 100) / 100;
+          return {
+            id: entry.id,
+            title: cleanTitle,
+            category_name: cleanTitle,
+            expense_date: entry.date,
+            amount: amt,
+            description: entry.description.trim() || cleanTitle,
+            receipt_url: uploadedUrls[idx] || null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+        });
+
+        const totalOthersAmount = Math.round(
+          serializedEntries.reduce((sum, item) => sum + item.amount, 0) * 100
+        ) / 100;
+        const firstEntry = serializedEntries[0];
+        const latestDate = serializedEntries
+          .map((e) => e.expense_date)
+          .sort()
+          .slice(-1)[0] || format(new Date(), 'yyyy-MM-dd');
+        const firstReceiptUrl = serializedEntries.find((e) => e.receipt_url)?.receipt_url || null;
+        const parentCategory =
+          serializedEntries.length === 1
+            ? firstEntry.title
+            : `Others (${serializedEntries.length} Entries)`;
+        const parentDesc =
+          serializedEntries.length === 1
+            ? firstEntry.description
+            : serializedEntries.map((e) => `${e.title}: ₹${e.amount.toLocaleString('en-IN')}`).join(' | ');
+
+        if (editingExpense) {
+          const historyEntry: ActivityHistoryItem = {
+            at: nowIso,
+            actor: employee.name || 'Employee',
+            role: 'employee',
+            action: 'Others Expense Edited',
+            details: `${parentCategory} • ₹${totalOthersAmount.toLocaleString('en-IN')}`,
+          };
+
+          const { error } = await supabase
+            .from('employee_expenses' as any)
+            .update({
+              category_name: parentCategory,
+              expense_date: latestDate,
+              amount: totalOthersAmount,
+              description: parentDesc,
+              receipt_url: firstReceiptUrl,
+              entries: serializedEntries,
+              activity_history: [...getExpenseTimeline(editingExpense), historyEntry],
+              updated_at: nowIso,
+            })
+            .eq('id', editingExpense.id)
+            .in('status', ['submitted', 'draft']);
+          if (error) throw error;
+
+          toast({
+            title: 'Expense Updated!',
+            description: `${parentCategory} • ₹${totalOthersAmount.toLocaleString('en-IN')} updated.`,
+          });
+        } else {
+          const historyEntry: ActivityHistoryItem = {
+            at: nowIso,
+            actor: employee.name || 'Employee',
+            role: 'employee',
+            action: 'Others Expense Submitted for Approval',
+            details: `${parentCategory} • ₹${totalOthersAmount.toLocaleString('en-IN')}`,
+          };
+
+          const { data: insertedOther, error } = await supabase
+            .from('employee_expenses' as any)
+            .insert({
+              org_id: employee.org_id,
+              employee_id: employee.id,
+              category_name: parentCategory,
+              expense_type: 'manual',
+              expense_date: latestDate,
+              amount: totalOthersAmount,
+              description: parentDesc,
+              receipt_url: firstReceiptUrl,
+              entries: serializedEntries,
+              status: 'submitted',
+              activity_history: [historyEntry],
+              updated_at: nowIso,
+            })
+            .select('id, claim_number')
+            .single();
+          if (error) throw error;
+
+          const claimNo = (insertedOther as any)?.claim_number;
+          toast({
+            title: 'Expense Submitted for Approval!',
+            description: claimNo
+              ? `Claim #${claimNo} (${parentCategory} • ₹${totalOthersAmount.toLocaleString('en-IN')}) sent to HR for approval.`
+              : `${parentCategory} (₹${totalOthersAmount.toLocaleString('en-IN')}) sent to HR for approval.`,
+          });
+        }
       }
 
       // Reset form & reload
@@ -1145,6 +1388,9 @@ export default function ExpensesPage({ session }: { session: any }) {
     setLocalVehicle('bike');
     setLocalDate(format(new Date(), 'yyyy-MM-dd'));
     setLocalKM('');
+    setLocalFare('');
+    setLocalTransportMode('Cab');
+    setLocalTransportModeOther('');
     setLocalFrom('');
     setLocalTo('');
     setLocalPurpose('');
@@ -1177,6 +1423,7 @@ export default function ExpensesPage({ session }: { session: any }) {
     setExistingOtherReceiptUrl(null);
     setCustomItems([]);
     setDaCustomAmount('');
+    setOthersEntries([createEmptyOtherEntry()]);
   };
 
   // Delete/Cancel draft or submitted claim
@@ -1368,6 +1615,29 @@ export default function ExpensesPage({ session }: { session: any }) {
           </div>
         </div>
       </div>
+
+      {/* Employee Advance Payment Balance Banner (shown only if allotted by HR) */}
+      {advanceAllotment && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-50 via-blue-50 to-white border border-indigo-200 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-600 text-white">
+              <Coins className="h-4 w-4" />
+            </div>
+            <div>
+              <span className="text-xs font-bold text-indigo-950 block">Advance Payment Balance</span>
+              <span className="text-[11px] text-indigo-700">
+                Allotted: ₹{Number(advanceAllotment.allotted_amount || 0).toLocaleString('en-IN')} • Approved claims auto-deduct from this balance
+              </span>
+            </div>
+          </div>
+          <div className="text-right">
+            <span className="text-[10px] font-semibold uppercase text-indigo-600 block">Remaining</span>
+            <span className="text-lg font-extrabold text-indigo-950">
+              ₹{Number(advanceAllotment.remaining_balance || 0).toLocaleString('en-IN')}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Control Row: Month Filter & New Claim CTA */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1927,32 +2197,36 @@ export default function ExpensesPage({ session }: { session: any }) {
             <DialogTitle className="text-lg font-bold flex items-center gap-2">
               <Receipt className="h-5 w-5 text-orange-600" />
               {editingExpense
-                ? `Edit ${claimType === 'local' ? 'Local' : 'Outstation'} Claim`
+                ? `Edit ${claimType === 'local' ? 'Local' : claimType === 'others' ? 'Others' : 'Outstation'} Claim`
                 : claimType === null
                 ? 'New Expense Claim'
                 : claimType === 'local'
                 ? 'Local Travel Claim'
+                : claimType === 'others'
+                ? 'Others Expense Claim'
                 : 'Outstation Tour Claim'}
             </DialogTitle>
             <DialogDescription>
               {editingExpense
                 ? 'You can review and update your claim details and bills before approval.'
                 : claimType === null
-                ? 'Choose whether this is a Local Travel or Outstation Tour claim.'
+                ? 'Choose whether this is a Local Travel, Outstation Tour, or Others expense claim.'
                 : claimType === 'local'
                 ? 'Enter travel details and distance in kilometers (KM) for intra-city local travel via Bike, Car, or Cab/Auto.'
-                : 'Add multi-day outstation tour expenses, bills (optional), DA, and custom expense items.'}
+                : claimType === 'others'
+                ? 'Submit miscellaneous or other expenses directly to HR for instant approval.'
+                : 'Add multi-day outstation tour expenses, bills (optional), and custom expense items.'}
             </DialogDescription>
           </DialogHeader>
 
           {claimType === null ? (
-            /* ================= STEP 1: CHOOSE LOCAL VS OUTSTATION ================= */
+            /* ================= STEP 1: CHOOSE LOCAL VS OUTSTATION VS OTHERS ================= */
             <div className="space-y-3 py-2">
               <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">
                 Step 1: Select Claim Type
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => setClaimType('local')}
@@ -1983,7 +2257,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                   </div>
                   <div className="font-bold text-base text-slate-900">Outstation Tour</div>
                   <p className="text-xs text-slate-600 mt-1">
-                    Travel tickets, hotel stay, food & meals, laundry, DA, and custom expense categories for business trips.
+                    Travel tickets, hotel stay, food &amp; meals, laundry, and custom expense categories for business trips.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setClaimType('others')}
+                  className="group p-4 rounded-2xl text-left border-2 border-emerald-200 bg-gradient-to-br from-emerald-50 to-teal-50/60 hover:border-emerald-500 hover:shadow-md transition-all"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-sm">
+                      <Receipt className="h-5 w-5" />
+                    </div>
+                    <ChevronRight className="h-5 w-5 text-emerald-500 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <div className="font-bold text-base text-slate-900">Others</div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Miscellaneous bills, stationery, client lunch, parking, or other expenses submitted directly for approval.
                   </p>
                 </button>
               </div>
@@ -2019,10 +2310,12 @@ export default function ExpensesPage({ session }: { session: any }) {
                   className={
                     claimType === 'local'
                       ? 'bg-orange-100 text-orange-800 border-orange-200'
+                      : claimType === 'others'
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
                       : 'bg-indigo-100 text-indigo-800 border-indigo-200'
                   }
                 >
-                  {claimType === 'local' ? 'Local Travel' : 'Outstation Tour'}
+                  {claimType === 'local' ? 'Local Travel' : claimType === 'others' ? 'Others' : 'Outstation Tour'}
                 </Badge>
               </div>
 
@@ -2045,7 +2338,7 @@ export default function ExpensesPage({ session }: { session: any }) {
               })()}
 
               {/* ================= OPTION 1: LOCAL ================= */}
-              {claimType === 'local' ? (
+              {claimType === 'local' && (
               <div className="space-y-4">
                 {/* 3 Vehicle Options with HR Rates */}
                 <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2.5">
@@ -2054,8 +2347,14 @@ export default function ExpensesPage({ session }: { session: any }) {
                       Vehicle Type *
                     </Label>
                     <div className="text-right">
-                      <span className="text-[11px] font-medium text-amber-800">HR Approved Rate: </span>
-                      <span className="text-sm font-extrabold text-amber-950">₹{currentLocalRate.toFixed(2)} / KM</span>
+                      {localVehicle === 'auto' ? (
+                        <span className="text-xs font-bold text-amber-950">Direct Fare Entry</span>
+                      ) : (
+                        <>
+                          <span className="text-[11px] font-medium text-amber-800">HR Approved Rate: </span>
+                          <span className="text-sm font-extrabold text-amber-950">₹{currentLocalRate.toFixed(2)} / KM</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -2102,15 +2401,48 @@ export default function ExpensesPage({ session }: { session: any }) {
                       }`}
                     >
                       <Bus className="h-5 w-5" />
-                      <span>Cab / Auto</span>
+                      <span className="leading-tight text-center">Public Transport</span>
                       <span className={`text-[10px] ${localVehicle === 'auto' ? 'text-amber-100' : 'text-slate-500'}`}>
-                        ₹{(vehicleRates.auto || 5.00).toFixed(2)}/KM
+                        Direct Fare (₹)
                       </span>
                     </button>
                   </div>
+
+                  {localVehicle === 'auto' && (
+                    <div className="pt-2 border-t border-amber-200/70 space-y-2">
+                      <Label className="text-xs font-bold text-amber-950">
+                        Which Transport Mode? *
+                      </Label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {['Cab', 'Auto', 'Bus', 'Metro', 'Train', 'Other'].map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => setLocalTransportMode(mode)}
+                            className={`px-3 py-1 rounded-full text-xs font-semibold border transition-all ${
+                              localTransportMode === mode
+                                ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                                : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100/60'
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        ))}
+                      </div>
+                      {localTransportMode === 'Other' && (
+                        <Input
+                          placeholder="Enter transport mode (e.g. Ferry, E-Rickshaw)"
+                          value={localTransportModeOther}
+                          onChange={(e) => setLocalTransportModeOther(e.target.value)}
+                          required
+                          className="h-8 text-xs bg-white"
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className={`grid gap-3 ${localVehicle === 'auto' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
                   <div>
                     <Label className="text-xs font-semibold">Travel Date *</Label>
                     <Input
@@ -2122,32 +2454,66 @@ export default function ExpensesPage({ session }: { session: any }) {
                       className="mt-1 h-9 text-xs"
                     />
                   </div>
+                  {localVehicle === 'auto' && (
+                    <div>
+                      <Label className="text-xs font-semibold">Fare Amount (₹) *</Label>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="1"
+                        placeholder="e.g. 150"
+                        value={localFare}
+                        onChange={(e) => setLocalFare(e.target.value)}
+                        required
+                        className="mt-1 h-9 text-xs font-bold"
+                      />
+                    </div>
+                  )}
                   <div>
-                    <Label className="text-xs font-semibold">Distance Traveled (KM) *</Label>
+                    <Label className="text-xs font-semibold">
+                      Distance Traveled (KM) {localVehicle === 'auto' ? '(Optional)' : '*'}
+                    </Label>
                     <Input
                       type="number"
                       step="0.1"
-                      min="0.1"
+                      min={localVehicle === 'auto' ? '0' : '0.1'}
                       placeholder="e.g. 24.5"
                       value={localKM}
                       onChange={(e) => setLocalKM(e.target.value)}
-                      required
+                      required={localVehicle !== 'auto'}
                       className="mt-1 h-9 text-xs font-bold"
                     />
                   </div>
                 </div>
 
-                {/* Auto Calculated Preview Card */}
-                {parsedLocalKM > 0 && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
-                    <div className="text-xs text-emerald-800">
-                      <span>Calculation: <b>{parsedLocalKM} KM</b> × <b>₹{currentLocalRate.toFixed(2)}</b></span>
+                {/* Auto Calculated / Direct Fare Preview Card */}
+                {localVehicle === 'auto' ? (
+                  parsedLocalFare > 0 && (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+                      <div className="text-xs text-emerald-800">
+                        <span>
+                          Public Transport ({localTransportMode === 'Other' ? (localTransportModeOther.trim() || 'Other') : localTransportMode})
+                          {parsedLocalKM > 0 ? ` • ${parsedLocalKM} KM` : ''}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[11px] text-emerald-700 block">Total Claim Amount</span>
+                        <span className="text-lg font-bold text-emerald-800">₹{calculatedLocalAmount.toFixed(2)}</span>
+                      </div>
                     </div>
-                    <div className="text-right">
-                      <span className="text-[11px] text-emerald-700 block">Total Claim Amount</span>
-                      <span className="text-lg font-bold text-emerald-800">₹{calculatedLocalAmount.toFixed(2)}</span>
+                  )
+                ) : (
+                  parsedLocalKM > 0 && (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+                      <div className="text-xs text-emerald-800">
+                        <span>Calculation: <b>{parsedLocalKM} KM</b> × <b>₹{currentLocalRate.toFixed(2)}</b></span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[11px] text-emerald-700 block">Total Claim Amount</span>
+                        <span className="text-lg font-bold text-emerald-800">₹{calculatedLocalAmount.toFixed(2)}</span>
+                      </div>
                     </div>
-                  </div>
+                  )
                 )}
 
                 <div className="grid grid-cols-2 gap-3">
@@ -2186,7 +2552,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                   <div className="flex items-center justify-between">
                     <Label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                       <Paperclip className="h-3.5 w-3.5 text-slate-500" />
-                      <span>Upload Fuel Bill / Toll Slip (Optional)</span>
+                      <span>{localVehicle === 'auto' ? 'Upload Bill (Optional)' : 'Upload Fuel Bill / Toll Slip (Optional)'}</span>
                     </Label>
                     <span className="text-[10px] text-slate-400">Max 2MB (JPG, PNG, PDF)</span>
                   </div>
@@ -2225,8 +2591,10 @@ export default function ExpensesPage({ session }: { session: any }) {
                   ) : null}
                 </div>
               </div>
-            ) : (
-              /* ================= OPTION 2: OUTSTATION ================= */
+            )}
+
+            {/* ================= OPTION 2: OUTSTATION ================= */}
+            {claimType === 'outstation' && (
               <div className="space-y-4">
                 {/* Outstation Trip Header */}
                 <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-3">
@@ -2784,6 +3152,146 @@ export default function ExpensesPage({ session }: { session: any }) {
               </div>
             )}
 
+            {/* ================= OPTION 3: OTHERS (MULTIPLE ENTRIES, DIRECT SUBMISSION) ================= */}
+            {claimType === 'others' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Expense Entries ({othersEntries.length})
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={addOtherEntry}
+                    className="h-8 text-xs gap-1.5 border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Another Entry
+                  </Button>
+                </div>
+
+                <div className="space-y-3">
+                  {othersEntries.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="p-3.5 rounded-xl border border-emerald-200/80 bg-emerald-50/30 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[11px] font-bold">
+                          Entry #{idx + 1}
+                        </Badge>
+                        {othersEntries.length > 1 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => removeOtherEntry(entry.id)}
+                            className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 gap-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Remove
+                          </Button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <Label className="text-xs font-semibold text-slate-700">Expense Title / Category *</Label>
+                          <Input
+                            placeholder="e.g. Stationery, Client Lunch, Parking"
+                            value={entry.title}
+                            onChange={(e) => updateOtherEntry(entry.id, { title: e.target.value })}
+                            required
+                            className="mt-1 bg-white h-9 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-slate-700">Expense Date *</Label>
+                          <Input
+                            type="date"
+                            value={entry.date}
+                            max={format(new Date(), 'yyyy-MM-dd')}
+                            onChange={(e) => updateOtherEntry(entry.id, { date: e.target.value })}
+                            required
+                            className="mt-1 bg-white h-9 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-slate-700">Amount (₹) *</Label>
+                          <Input
+                            type="number"
+                            min="1"
+                            step="0.01"
+                            placeholder="e.g. 450"
+                            value={entry.amount}
+                            onChange={(e) => updateOtherEntry(entry.id, { amount: e.target.value })}
+                            required
+                            className="mt-1 bg-white h-9 text-xs font-bold"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs font-semibold text-slate-700">Description / Notes</Label>
+                          <Input
+                            placeholder="Add details or reason for this expense..."
+                            value={entry.description}
+                            onChange={(e) => updateOtherEntry(entry.id, { description: e.target.value })}
+                            className="mt-1 bg-white h-9 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-semibold text-slate-700">Bill / Receipt (Optional, Max 2MB)</Label>
+                          <div className="mt-1 flex items-center gap-2 flex-wrap">
+                            <Input
+                              type="file"
+                              accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0] || null;
+                                if (file) {
+                                  const v = validateReceiptFile(file);
+                                  if (!v.valid) {
+                                    toast({ title: 'Invalid File', description: v.error, variant: 'destructive' });
+                                    e.target.value = '';
+                                    return;
+                                  }
+                                }
+                                updateOtherEntry(entry.id, { file });
+                              }}
+                              className="text-xs bg-white h-9"
+                            />
+                            {entry.existingReceiptUrl && !entry.file && (
+                              <a
+                                href={entry.existingReceiptUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-xs text-emerald-700 underline font-semibold"
+                              >
+                                View Existing Receipt
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Live Total Summary */}
+                <div className="p-3.5 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+                  <div>
+                    <span className="text-xs font-semibold text-emerald-950 block">Total Others Claim</span>
+                    <span className="text-[11px] text-emerald-700">
+                      {othersEntries.length} {othersEntries.length === 1 ? 'entry' : 'entries'} • Direct submission for approval
+                    </span>
+                  </div>
+                  <span className="text-xl font-extrabold text-emerald-900">
+                    ₹{calculatedOthersTotal.toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+            )}
+
             <DialogFooter className="pt-2">
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
                 Cancel
@@ -2795,11 +3303,11 @@ export default function ExpensesPage({ session }: { session: any }) {
               >
                 {submitting ? (
                   <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> {editingExpense ? 'Updating Entry...' : claimType === 'outstation' ? 'Submitting for Approval...' : 'Adding to Card...'}
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> {editingExpense ? 'Updating Entry...' : (claimType === 'outstation' || claimType === 'others') ? 'Submitting for Approval...' : 'Adding to Card...'}
                   </>
                 ) : editingExpense ? (
                   'Save Entry Changes'
-                ) : claimType === 'outstation' ? (
+                ) : (claimType === 'outstation' || claimType === 'others') ? (
                   'Submit for Approval'
                 ) : findOpenDraftCard('travel_km', localDate) ? (
                   'Add Entry to Monthly Local Card'
@@ -2874,7 +3382,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                         Draft — Generated upon submission to HR
                       </span>
                     )}
-                    {selectedDetailRecord.status === 'draft' && selectedDetailRecord.expense_type !== 'outstation' && (
+                    {selectedDetailRecord.status === 'draft' && selectedDetailRecord.expense_type === 'travel_km' && (
                       <Button
                         type="button"
                         size="sm"
@@ -2915,9 +3423,9 @@ export default function ExpensesPage({ session }: { session: any }) {
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                      Local Daily Entries ({modalEntries.length})
+                      {selectedDetailRecord.expense_type === 'travel_km' ? `Local Daily Entries (${modalEntries.length})` : `Expense Entries (${modalEntries.length})`}
                     </h4>
-                    {selectedDetailRecord.status === 'draft' && (
+                    {selectedDetailRecord.status === 'draft' && selectedDetailRecord.expense_type === 'travel_km' && (
                       <Button
                         type="button"
                         size="sm"
@@ -2935,7 +3443,7 @@ export default function ExpensesPage({ session }: { session: any }) {
                       entry.vehicle_type === 'car'
                         ? 'Car'
                         : entry.vehicle_type === 'auto'
-                        ? 'Cab / Auto'
+                        ? 'Public Transport'
                         : 'Bike';
                     return (
                       <div key={entry.id || idx} className="p-3 border border-slate-200 rounded-xl bg-white space-y-2 text-xs shadow-xs">
@@ -2944,9 +3452,15 @@ export default function ExpensesPage({ session }: { session: any }) {
                             <Badge className="bg-amber-50 text-amber-800 border-amber-200 font-bold text-[10px]">
                               #{idx + 1} • {entry.expense_date ? format(parseISO(entry.expense_date), 'dd MMM yyyy') : ''}
                             </Badge>
-                            {selectedDetailRecord.expense_type === 'travel_km' && (
+                            {selectedDetailRecord.expense_type === 'travel_km' ? (
                               <span className="font-semibold text-slate-800">
-                                {vLabel} • {entry.distance_km || 0} KM @ ₹{entry.rate_per_km || 0}/KM
+                                {entry.vehicle_type === 'auto'
+                                  ? `${vLabel}${entry.transport_mode ? ` (${entry.transport_mode})` : ''}${entry.distance_km ? ` • ${entry.distance_km} KM` : ' • Direct Fare'}`
+                                  : `${vLabel} • ${entry.distance_km || 0} KM @ ₹${entry.rate_per_km || 0}/KM`}
+                              </span>
+                            ) : (
+                              <span className="font-semibold text-slate-800">
+                                {entry.title || entry.category_name || selectedDetailRecord.category_name}
                               </span>
                             )}
                           </div>
