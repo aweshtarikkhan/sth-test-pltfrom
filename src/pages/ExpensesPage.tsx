@@ -52,6 +52,16 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { resolveCurrentEmployee, getCachedEmployee, getCachedBusinessName } from '@/lib/employee-utils';
+import {
+  type ClaimReceiptItem,
+  collectClaimReceipts,
+  collectOutstationTripReceipts,
+  extractReceiptUrls,
+  getReceiptDisplayName,
+  isPdfReceiptUrl,
+  slugifyReceiptPrefix,
+} from '@/lib/expense-receipts';
+import { ReceiptViewerDialog, InlineReceiptStrip } from '@/components/expenses/ReceiptViewerDialog';
 
 export interface ActivityHistoryItem {
   at: string;
@@ -66,8 +76,8 @@ export interface CustomOutstationItem {
   name: string;
   description: string;
   amount: string;
-  file: File | null;
-  existingReceiptUrl?: string | null;
+  files: File[];
+  existingReceiptUrls: string[];
 }
 
 export interface ExpenseRecord {
@@ -159,8 +169,8 @@ export default function ExpensesPage({ session }: { session: any }) {
     date: string;
     amount: string;
     description: string;
-    file: File | null;
-    existingReceiptUrl: string | null;
+    files: File[];
+    existingReceiptUrls: string[];
   }
   const createEmptyOtherEntry = (): OtherExpenseDraft => ({
     id: `oth_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -168,8 +178,8 @@ export default function ExpensesPage({ session }: { session: any }) {
     date: format(new Date(), 'yyyy-MM-dd'),
     amount: '',
     description: '',
-    file: null,
-    existingReceiptUrl: null,
+    files: [],
+    existingReceiptUrls: [],
   });
   const [othersEntries, setOthersEntries] = useState<OtherExpenseDraft[]>(() => [createEmptyOtherEntry()]);
   const addOtherEntry = () => setOthersEntries((prev) => [...prev, createEmptyOtherEntry()]);
@@ -193,8 +203,8 @@ export default function ExpensesPage({ session }: { session: any }) {
   const [localTransportMode, setLocalTransportMode] = useState<string>('Cab');
   const [localTransportModeOther, setLocalTransportModeOther] = useState<string>('');
   const [localPurpose, setLocalPurpose] = useState('');
-  const [localReceiptFile, setLocalReceiptFile] = useState<File | null>(null);
-  const [existingLocalReceiptUrl, setExistingLocalReceiptUrl] = useState<string | null>(null);
+  const [localReceiptFiles, setLocalReceiptFiles] = useState<File[]>([]);
+  const [existingLocalReceiptUrls, setExistingLocalReceiptUrls] = useState<string[]>([]);
 
   // ================= Form Fields - OUTSTATION =================
   const [outFromCity, setOutFromCity] = useState('');
@@ -208,27 +218,27 @@ export default function ExpensesPage({ session }: { session: any }) {
   const [travelMode, setTravelMode] = useState('Train');
   const [travelBookingRef, setTravelBookingRef] = useState('');
   const [travelAmount, setTravelAmount] = useState<string>('');
-  const [travelBillFile, setTravelBillFile] = useState<File | null>(null);
-  const [existingTravelReceiptUrl, setExistingTravelReceiptUrl] = useState<string | null>(null);
+  const [travelBillFiles, setTravelBillFiles] = useState<File[]>([]);
+  const [existingTravelReceiptUrls, setExistingTravelReceiptUrls] = useState<string[]>([]);
 
   // 2. Hotel / Stay
   const [hotelName, setHotelName] = useState('');
   const [hotelNights, setHotelNights] = useState<string>('1');
   const [hotelAmount, setHotelAmount] = useState<string>('');
-  const [hotelBillFile, setHotelBillFile] = useState<File | null>(null);
-  const [existingHotelReceiptUrl, setExistingHotelReceiptUrl] = useState<string | null>(null);
+  const [hotelBillFiles, setHotelBillFiles] = useState<File[]>([]);
+  const [existingHotelReceiptUrls, setExistingHotelReceiptUrls] = useState<string[]>([]);
 
   // 3. Food / Meals
   const [foodDesc, setFoodDesc] = useState('');
   const [foodAmount, setFoodAmount] = useState<string>('');
-  const [foodBillFile, setFoodBillFile] = useState<File | null>(null);
-  const [existingFoodReceiptUrl, setExistingFoodReceiptUrl] = useState<string | null>(null);
+  const [foodBillFiles, setFoodBillFiles] = useState<File[]>([]);
+  const [existingFoodReceiptUrls, setExistingFoodReceiptUrls] = useState<string[]>([]);
 
   // 4. Other - Laundry & Other Expenses
   const [otherDesc, setOtherDesc] = useState('');
   const [otherAmount, setOtherAmount] = useState<string>('');
-  const [otherBillFile, setOtherBillFile] = useState<File | null>(null);
-  const [existingOtherReceiptUrl, setExistingOtherReceiptUrl] = useState<string | null>(null);
+  const [otherBillFiles, setOtherBillFiles] = useState<File[]>([]);
+  const [existingOtherReceiptUrls, setExistingOtherReceiptUrls] = useState<string[]>([]);
 
   // 5. Custom "Create New" Options added by user
   const [customItems, setCustomItems] = useState<CustomOutstationItem[]>([]);
@@ -238,8 +248,71 @@ export default function ExpensesPage({ session }: { session: any }) {
   const [daDailyRate, setDaDailyRate] = useState<string>('500');
   const [daCustomAmount, setDaCustomAmount] = useState<string>('');
 
-  // Receipt Preview Dialog
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  // Full-Bill Receipt Viewer Dialog
+  const [viewerState, setViewerState] = useState<{
+    open: boolean;
+    receipts: ClaimReceiptItem[];
+    index: number;
+    claimNumber?: string | null;
+    employeeName?: string | null;
+  }>({ open: false, receipts: [], index: 0 });
+
+  const openClaimReceipts = (
+    exp: ExpenseRecord,
+    targetUrl?: string,
+    targetFieldKey?: string,
+    targetTripIdx?: number
+  ) => {
+    const list = collectClaimReceipts(exp, getNormalizedEntries(exp));
+    if (list.length === 0) return;
+    let idx = 0;
+    if (targetUrl) {
+      const found = list.findIndex(
+        (r) =>
+          r.url === targetUrl &&
+          (targetFieldKey === undefined || r.fieldKey === targetFieldKey) &&
+          (targetTripIdx === undefined || r.tripIndex === targetTripIdx)
+      );
+      if (found >= 0) idx = found;
+      else {
+        const byUrl = list.findIndex((r) => r.url === targetUrl);
+        if (byUrl >= 0) idx = byUrl;
+      }
+    }
+    setViewerState({
+      open: true,
+      receipts: list,
+      index: idx,
+      claimNumber: exp.claim_number || null,
+      employeeName: employee?.name || null,
+    });
+  };
+
+  const openSingleReceiptPreview = (url: string, label: string, fieldKey: ClaimReceiptItem['fieldKey'] = 'legacy') => {
+    setViewerState({
+      open: true,
+      receipts: [
+        {
+          id: `preview_${Date.now()}`,
+          url,
+          fieldKey,
+          fieldLabel: label,
+          shortLabel: label,
+          tripIndex: 0,
+          tripLabel: 'Attached File',
+          amount: 0,
+          details: '',
+          fileIndex: 1,
+          totalInField: 1,
+          fileName: getReceiptDisplayName(url, label),
+          isPdf: isPdfReceiptUrl(url),
+        },
+      ],
+      index: 0,
+      claimNumber: editingExpense?.claim_number || null,
+      employeeName: employee?.name || null,
+    });
+  };
 
   // Unified Detail & History View Modal (Local, Outstation, Manual)
   const [selectedDetailRecord, setSelectedDetailRecord] = useState<ExpenseRecord | null>(null);
@@ -386,7 +459,8 @@ export default function ExpensesPage({ session }: { session: any }) {
         name: '',
         description: '',
         amount: '',
-        file: null,
+        files: [],
+        existingReceiptUrls: [],
       },
     ]);
   };
@@ -438,6 +512,106 @@ export default function ExpensesPage({ session }: { session: any }) {
     }
 
     return { valid: true };
+  };
+
+  const renderMultiReceiptField = (opts: {
+    label: string;
+    fieldKey: ClaimReceiptItem['fieldKey'];
+    existingUrls: string[];
+    newFiles: File[];
+    onRemoveExisting: (url: string) => void;
+    onAddFiles: (files: File[]) => void;
+    onRemoveNew: (idx: number) => void;
+  }) => {
+    const totalCount = opts.existingUrls.length + opts.newFiles.length;
+    return (
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <Label className="text-[11px] text-slate-600 font-medium flex items-center gap-1.5">
+            <Paperclip className="h-3 w-3 text-slate-500" />
+            <span>{opts.label}</span>
+          </Label>
+          <span className="text-[10px] text-slate-500 font-semibold">
+            {totalCount > 0 ? `${totalCount} file${totalCount > 1 ? 's' : ''} attached` : 'Multiple files allowed • Max 2MB each'}
+          </span>
+        </div>
+        <Input
+          type="file"
+          multiple
+          accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            if (picked.length === 0) return;
+            const validFiles: File[] = [];
+            for (const f of picked) {
+              const check = validateReceiptFile(f);
+              if (!check.valid) {
+                toast({ title: `Invalid File: ${f.name}`, description: check.error, variant: 'destructive' });
+              } else {
+                validFiles.push(f);
+              }
+            }
+            if (validFiles.length > 0) {
+              opts.onAddFiles(validFiles);
+            }
+            e.target.value = '';
+          }}
+          className="h-8 text-[11px] bg-white cursor-pointer"
+        />
+        {(opts.existingUrls.length > 0 || opts.newFiles.length > 0) && (
+          <div className="space-y-1 pt-0.5">
+            {opts.existingUrls.map((url, idx) => (
+              <div
+                key={`ex_${url}_${idx}`}
+                className="flex items-center justify-between gap-2 text-[11px] text-blue-800 bg-blue-50 border border-blue-200 px-2 py-1.5 rounded-md"
+              >
+                <button
+                  type="button"
+                  onClick={() => openSingleReceiptPreview(url, opts.label, opts.fieldKey)}
+                  className="flex items-center gap-1.5 min-w-0 hover:underline text-left font-medium"
+                >
+                  {isPdfReceiptUrl(url) ? (
+                    <FileText className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                  ) : (
+                    <img src={url} alt="" className="w-6 h-6 rounded object-contain bg-white border border-blue-100 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    Saved #{idx + 1}: {getReceiptDisplayName(url, 'Receipt')}
+                  </span>
+                  <Eye className="h-3 w-3 shrink-0 text-blue-600" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => opts.onRemoveExisting(url)}
+                  className="text-rose-600 hover:text-rose-800 font-bold text-[10px] px-1.5 shrink-0"
+                  title="Remove saved file"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+            {opts.newFiles.map((file, idx) => (
+              <div
+                key={`nw_${file.name}_${idx}_${file.size}`}
+                className="flex items-center justify-between gap-2 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-md"
+              >
+                <span className="truncate font-medium">
+                  ✓ New #{idx + 1}: {file.name} ({(file.size / 1024).toFixed(1)} KB)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => opts.onRemoveNew(idx)}
+                  className="text-rose-600 font-bold px-1 shrink-0"
+                  title="Remove selected file"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
   };
 
   // File Upload Helper
@@ -713,20 +887,20 @@ export default function ExpensesPage({ session }: { session: any }) {
       setTravelMode(items.travel?.mode || 'Train');
       setTravelBookingRef(items.travel?.booking_ref || '');
       setTravelAmount(items.travel?.amount ? String(items.travel.amount) : '');
-      setExistingTravelReceiptUrl(items.travel?.receipt_url || null);
+      setExistingTravelReceiptUrls(extractReceiptUrls(items.travel));
 
       setHotelName(items.hotel?.hotel_name || '');
       setHotelNights(items.hotel?.nights ? String(items.hotel.nights) : '1');
       setHotelAmount(items.hotel?.amount ? String(items.hotel.amount) : '');
-      setExistingHotelReceiptUrl(items.hotel?.receipt_url || null);
+      setExistingHotelReceiptUrls(extractReceiptUrls(items.hotel));
 
       setFoodDesc(items.food?.description || '');
       setFoodAmount(items.food?.amount ? String(items.food.amount) : '');
-      setExistingFoodReceiptUrl(items.food?.receipt_url || null);
+      setExistingFoodReceiptUrls(extractReceiptUrls(items.food));
 
       setOtherDesc(items.other?.description || '');
       setOtherAmount(items.other?.amount ? String(items.other.amount) : '');
-      setExistingOtherReceiptUrl(items.other?.receipt_url || null);
+      setExistingOtherReceiptUrls(extractReceiptUrls(items.other));
 
       if (Array.isArray(items.custom_items)) {
         setCustomItems(
@@ -735,8 +909,8 @@ export default function ExpensesPage({ session }: { session: any }) {
             name: c.name || '',
             description: c.description || '',
             amount: c.amount ? String(c.amount) : '',
-            file: null,
-            existingReceiptUrl: c.receipt_url || null,
+            files: [],
+            existingReceiptUrls: extractReceiptUrls(c),
           }))
         );
       }
@@ -767,19 +941,22 @@ export default function ExpensesPage({ session }: { session: any }) {
         setLocalTransportModeOther(savedMode);
       }
       setLocalPurpose(targetEntry.description || '');
-      setExistingLocalReceiptUrl(targetEntry.receipt_url || null);
+      setExistingLocalReceiptUrls(
+        extractReceiptUrls(targetEntry, normalized.length === 1 ? exp.receipt_url : null)
+      );
     } else {
       setClaimType('others');
       const entriesToEdit = normalized.length > 0 ? normalized : [targetEntry];
+      // CRITICAL: never fall back to parent exp.receipt_url when multiple entries exist (prevents bill mixup across entries).
       setOthersEntries(
         entriesToEdit.map((item: any, idx: number) => ({
           id: item.id || `oth_edit_${idx}_${Date.now()}`,
           title: item.title || item.category_name || exp.category_name || '',
           date: item.expense_date || exp.expense_date || format(new Date(), 'yyyy-MM-dd'),
-          amount: item.amount ? String(item.amount) : exp.amount ? String(exp.amount) : '',
-          description: item.description || exp.description || '',
-          file: null,
-          existingReceiptUrl: item.receipt_url || exp.receipt_url || null,
+          amount: item.amount ? String(item.amount) : (entriesToEdit.length === 1 && exp.amount ? String(exp.amount) : ''),
+          description: item.description || (entriesToEdit.length === 1 ? exp.description || '' : ''),
+          files: [],
+          existingReceiptUrls: extractReceiptUrls(item, entriesToEdit.length === 1 ? exp.receipt_url : null),
         }))
       );
     }
@@ -895,10 +1072,22 @@ export default function ExpensesPage({ session }: { session: any }) {
           return;
         }
 
-        let uploadedUrl: string | null = existingLocalReceiptUrl;
-        if (localReceiptFile) {
-          uploadedUrl = await uploadReceipt(localReceiptFile, 'local');
+        const newlyUploadedLocal: string[] = [];
+        for (const f of localReceiptFiles) {
+          const u = await uploadReceipt(f, 'local');
+          if (!u) {
+            toast({
+              title: 'Receipt Upload Failed',
+              description: `Could not upload "${f.name}". Please retry before saving.`,
+              variant: 'destructive',
+            });
+            setSubmitting(false);
+            return;
+          }
+          newlyUploadedLocal.push(u);
         }
+        const finalLocalUrls = Array.from(new Set([...existingLocalReceiptUrls, ...newlyUploadedLocal]));
+        const uploadedUrl: string | null = finalLocalUrls[0] || null;
 
         const vehicleLabels: Record<string, string> = {
           bike: 'Bike (2-Wheeler)',
@@ -929,6 +1118,7 @@ export default function ExpensesPage({ session }: { session: any }) {
               ? `Local travel by Public Transport (${effectiveTransportMode})`
               : `Local travel by ${vehicleLabels[localVehicle] || localVehicle}`),
           receipt_url: uploadedUrl,
+          receipt_urls: finalLocalUrls,
           created_at: editingEntryId ? undefined : nowIso,
           updated_at: nowIso,
         };
@@ -1025,7 +1215,12 @@ export default function ExpensesPage({ session }: { session: any }) {
 
         // Validate custom items
         const activeCustomItems = customItems.filter(
-          (item) => item.name.trim() || (parseFloat(item.amount) || 0) > 0 || item.description.trim() || item.file || item.existingReceiptUrl
+          (item) =>
+            item.name.trim() ||
+            (parseFloat(item.amount) || 0) > 0 ||
+            item.description.trim() ||
+            item.files.length > 0 ||
+            item.existingReceiptUrls.length > 0
         );
         const unnamedCustom = activeCustomItems.find((item) => !item.name.trim());
         if (unnamedCustom) {
@@ -1048,58 +1243,78 @@ export default function ExpensesPage({ session }: { session: any }) {
           return;
         }
 
-        // Upload optional files in parallel
-        const uploadTasks: Promise<{ key: string; url: string | null }>[] = [];
-        if (travelBillFile) {
-          uploadTasks.push(uploadReceipt(travelBillFile, 'out_travel').then(url => ({ key: 'travel', url })));
-        }
-        if (hotelBillFile) {
-          uploadTasks.push(uploadReceipt(hotelBillFile, 'out_hotel').then(url => ({ key: 'hotel', url })));
-        }
-        if (foodBillFile) {
-          uploadTasks.push(uploadReceipt(foodBillFile, 'out_food').then(url => ({ key: 'food', url })));
-        }
-        if (otherBillFile) {
-          uploadTasks.push(uploadReceipt(otherBillFile, 'out_other').then(url => ({ key: 'other', url })));
-        }
-        activeCustomItems.forEach((cItem) => {
-          if (cItem.file) {
+        // Upload all optional files in parallel, strictly keyed by exact field/item ID
+        const uploadTasks: Promise<{ key: string; fieldLabel: string; fileName: string; url: string | null }>[] = [];
+        const queueFiles = (key: string, fieldLabel: string, prefix: string, files: File[]) => {
+          files.forEach((f) => {
             uploadTasks.push(
-              uploadReceipt(cItem.file, 'out_custom').then((url) => ({ key: `custom_${cItem.id}`, url }))
+              uploadReceipt(f, prefix).then((url) => ({ key, fieldLabel, fileName: f.name, url }))
             );
-          }
+          });
+        };
+
+        queueFiles('travel', '1. Travel Fare / Tickets', 'out_travel', travelBillFiles);
+        queueFiles('hotel', '2. Hotel / Lodging', 'out_hotel', hotelBillFiles);
+        queueFiles('food', '3. Food / Meals', 'out_food', foodBillFiles);
+        queueFiles('other', '4. Other (Laundry & Miscellaneous)', 'out_other', otherBillFiles);
+        activeCustomItems.forEach((cItem) => {
+          const slug = slugifyReceiptPrefix(cItem.name);
+          queueFiles(`custom_${cItem.id}`, `Custom: ${cItem.name.trim()}`, `out_custom_${slug}`, cItem.files);
         });
 
         const uploadResults = await Promise.all(uploadTasks);
-        const urlMap: Record<string, string | null> = {};
-        uploadResults.forEach(r => { urlMap[r.key] = r.url; });
+        const failed = uploadResults.filter((r) => !r.url);
+        if (failed.length > 0) {
+          toast({
+            title: 'Bill Upload Failed',
+            description: `Could not upload: ${failed.map((f) => `${f.fieldLabel} (${f.fileName})`).join(', ')}. Claim was not saved.`,
+            variant: 'destructive',
+          });
+          setSubmitting(false);
+          return;
+        }
 
-        const finalTravelUrl = urlMap['travel'] ?? existingTravelReceiptUrl;
-        const finalHotelUrl = urlMap['hotel'] ?? existingHotelReceiptUrl;
-        const finalFoodUrl = urlMap['food'] ?? existingFoodReceiptUrl;
-        const finalOtherUrl = urlMap['other'] ?? existingOtherReceiptUrl;
+        const urlsByKey: Record<string, string[]> = {};
+        uploadResults.forEach((r) => {
+          if (!r.url) return;
+          if (!urlsByKey[r.key]) urlsByKey[r.key] = [];
+          urlsByKey[r.key].push(r.url);
+        });
 
-        const receiptsList: Array<{ type: string; label: string; url: string }> = [];
-        if (finalTravelUrl) receiptsList.push({ type: 'travel', label: 'Travel Ticket', url: finalTravelUrl });
-        if (finalHotelUrl) receiptsList.push({ type: 'hotel', label: 'Hotel Bill', url: finalHotelUrl });
-        if (finalFoodUrl) receiptsList.push({ type: 'food', label: 'Food Bills', url: finalFoodUrl });
-        if (finalOtherUrl) receiptsList.push({ type: 'other', label: 'Other / Laundry Bills', url: finalOtherUrl });
+        const mergeUrls = (existing: string[], added?: string[]) =>
+          Array.from(new Set([...(existing || []), ...(added || [])].filter(Boolean)));
+
+        const finalTravelUrls = mergeUrls(existingTravelReceiptUrls, urlsByKey['travel']);
+        const finalHotelUrls = mergeUrls(existingHotelReceiptUrls, urlsByKey['hotel']);
+        const finalFoodUrls = mergeUrls(existingFoodReceiptUrls, urlsByKey['food']);
+        const finalOtherUrls = mergeUrls(existingOtherReceiptUrls, urlsByKey['other']);
+
+        const receiptsList: Array<{ type: string; field_key: string; label: string; url: string; file_index: number; total_in_field: number }> = [];
+        const pushReceiptGroup = (type: string, fieldKey: string, label: string, urls: string[]) => {
+          urls.forEach((url, idx) => {
+            receiptsList.push({ type, field_key: fieldKey, label, url, file_index: idx + 1, total_in_field: urls.length });
+          });
+        };
+        pushReceiptGroup('travel', 'travel', '1. Travel Fare / Tickets', finalTravelUrls);
+        pushReceiptGroup('hotel', 'hotel', '2. Hotel / Lodging', finalHotelUrls);
+        pushReceiptGroup('food', 'food', '3. Food / Meals', finalFoodUrls);
+        pushReceiptGroup('other', 'other', '4. Other (Laundry & Miscellaneous)', finalOtherUrls);
 
         const serializedCustomItems = activeCustomItems.map((cItem) => {
-          const uploadedCustomUrl = urlMap[`custom_${cItem.id}`] ?? cItem.existingReceiptUrl ?? null;
-          if (uploadedCustomUrl) {
-            receiptsList.push({ type: 'custom', label: cItem.name.trim(), url: uploadedCustomUrl });
-          }
+          const itemUrls = mergeUrls(cItem.existingReceiptUrls, urlsByKey[`custom_${cItem.id}`]);
+          pushReceiptGroup('custom', cItem.id, cItem.name.trim(), itemUrls);
           return {
             id: cItem.id,
             name: cItem.name.trim(),
             description: cItem.description.trim() || null,
             amount: parseFloat(cItem.amount) || 0,
-            receipt_url: uploadedCustomUrl,
+            receipt_url: itemUrls[0] || null,
+            receipt_urls: itemUrls,
           };
         });
 
-        const primaryReceiptUrl = receiptsList.length > 0 ? receiptsList[0].url : null;
+        const allTripUrls = receiptsList.map((r) => r.url);
+        const primaryReceiptUrl = allTripUrls.length > 0 ? allTripUrls[0] : null;
 
         const outstationDetails = {
           trip_from: outFromCity.trim(),
@@ -1113,23 +1328,27 @@ export default function ExpensesPage({ session }: { session: any }) {
               mode: travelMode,
               booking_ref: travelBookingRef.trim() || null,
               amount: valTravel,
-              receipt_url: finalTravelUrl || null,
+              receipt_url: finalTravelUrls[0] || null,
+              receipt_urls: finalTravelUrls,
             },
             hotel: {
               hotel_name: hotelName.trim() || null,
               nights: parseInt(hotelNights) || 1,
               amount: valHotel,
-              receipt_url: finalHotelUrl || null,
+              receipt_url: finalHotelUrls[0] || null,
+              receipt_urls: finalHotelUrls,
             },
             food: {
               description: foodDesc.trim() || null,
               amount: valFood,
-              receipt_url: finalFoodUrl || null,
+              receipt_url: finalFoodUrls[0] || null,
+              receipt_urls: finalFoodUrls,
             },
             other: {
               description: otherDesc.trim() || null,
               amount: valOther,
-              receipt_url: finalOtherUrl || null,
+              receipt_url: finalOtherUrls[0] || null,
+              receipt_urls: finalOtherUrls,
             },
             custom_items: serializedCustomItems,
             da: {
@@ -1156,6 +1375,7 @@ export default function ExpensesPage({ session }: { session: any }) {
           purpose: outPurpose.trim() || null,
           amount: calculatedOutstationGross,
           receipt_url: primaryReceiptUrl,
+          receipt_urls: allTripUrls,
           outstation_details: outstationDetails,
           created_at: editingEntryId ? undefined : nowIso,
           updated_at: nowIso,
@@ -1257,15 +1477,42 @@ export default function ExpensesPage({ session }: { session: any }) {
           }
         }
 
-        const uploadedUrls = await Promise.all(
-          othersEntries.map((entry) =>
-            entry.file ? uploadReceipt(entry.file, 'others') : Promise.resolve(entry.existingReceiptUrl || null)
-          )
-        );
+        const othersUploadTasks: Promise<{ entryIdx: number; entryTitle: string; fileName: string; url: string | null }>[] = [];
+        othersEntries.forEach((entry, idx) => {
+          const slug = slugifyReceiptPrefix(entry.title);
+          entry.files.forEach((f) => {
+            othersUploadTasks.push(
+              uploadReceipt(f, `others_${idx + 1}_${slug}`).then((url) => ({
+                entryIdx: idx,
+                entryTitle: entry.title.trim(),
+                fileName: f.name,
+                url,
+              }))
+            );
+          });
+        });
+        const othersUploadRes = await Promise.all(othersUploadTasks);
+        const failedOthers = othersUploadRes.filter((r) => !r.url);
+        if (failedOthers.length > 0) {
+          toast({
+            title: 'Bill Upload Failed',
+            description: `Could not upload: ${failedOthers.map((f) => `Entry #${f.entryIdx + 1} (${f.entryTitle} - ${f.fileName})`).join(', ')}. Claim was not saved.`,
+            variant: 'destructive',
+          });
+          setSubmitting(false);
+          return;
+        }
+        const addedByEntryIdx: Record<number, string[]> = {};
+        othersUploadRes.forEach((r) => {
+          if (!r.url) return;
+          if (!addedByEntryIdx[r.entryIdx]) addedByEntryIdx[r.entryIdx] = [];
+          addedByEntryIdx[r.entryIdx].push(r.url);
+        });
 
         const serializedEntries = othersEntries.map((entry, idx) => {
           const cleanTitle = entry.title.trim();
           const amt = Math.round((parseFloat(entry.amount) || 0) * 100) / 100;
+          const entryUrls = Array.from(new Set([...entry.existingReceiptUrls, ...(addedByEntryIdx[idx] || [])].filter(Boolean)));
           return {
             id: entry.id,
             title: cleanTitle,
@@ -1273,7 +1520,8 @@ export default function ExpensesPage({ session }: { session: any }) {
             expense_date: entry.date,
             amount: amt,
             description: entry.description.trim() || cleanTitle,
-            receipt_url: uploadedUrls[idx] || null,
+            receipt_url: entryUrls[0] || null,
+            receipt_urls: entryUrls,
             created_at: nowIso,
             updated_at: nowIso,
           };
@@ -1394,8 +1642,8 @@ export default function ExpensesPage({ session }: { session: any }) {
     setLocalFrom('');
     setLocalTo('');
     setLocalPurpose('');
-    setLocalReceiptFile(null);
-    setExistingLocalReceiptUrl(null);
+    setLocalReceiptFiles([]);
+    setExistingLocalReceiptUrls([]);
 
     const todayDefault = format(new Date(), 'yyyy-MM-dd');
     setOutFromCity('');
@@ -1406,21 +1654,21 @@ export default function ExpensesPage({ session }: { session: any }) {
     setOutPurpose('');
     setTravelBookingRef('');
     setTravelAmount('');
-    setTravelBillFile(null);
-    setExistingTravelReceiptUrl(null);
+    setTravelBillFiles([]);
+    setExistingTravelReceiptUrls([]);
     setHotelName('');
     setHotelNights('1');
     setHotelAmount('');
-    setHotelBillFile(null);
-    setExistingHotelReceiptUrl(null);
+    setHotelBillFiles([]);
+    setExistingHotelReceiptUrls([]);
     setFoodDesc('');
     setFoodAmount('');
-    setFoodBillFile(null);
-    setExistingFoodReceiptUrl(null);
+    setFoodBillFiles([]);
+    setExistingFoodReceiptUrls([]);
     setOtherDesc('');
     setOtherAmount('');
-    setOtherBillFile(null);
-    setExistingOtherReceiptUrl(null);
+    setOtherBillFiles([]);
+    setExistingOtherReceiptUrls([]);
     setCustomItems([]);
     setDaCustomAmount('');
     setOthersEntries([createEmptyOtherEntry()]);
@@ -1905,20 +2153,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                           >
                             <Eye className="h-3 w-3" /> {entryCount > 1 ? `Entries (${entryCount})` : 'Details'}
                           </Button>
-                          {entryCount <= 1 && exp.receipt_url && exp.expense_type !== 'outstation' && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPreviewUrl(exp.receipt_url!);
-                              }}
-                              className="h-7 w-7 p-0 text-orange-600 hover:bg-orange-50"
-                              title="View Receipt"
-                            >
-                              <Paperclip className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
+                          {(() => {
+                            const rc = collectClaimReceipts(exp, rowEntries).length;
+                            if (rc === 0) return null;
+                            return (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openClaimReceipts(exp);
+                                }}
+                                className="h-7 text-[11px] px-2 gap-1 text-orange-700 border-orange-200 bg-orange-50/70 hover:bg-orange-100 font-semibold"
+                                title="View all attached bills"
+                              >
+                                <Paperclip className="h-3 w-3" /> {rc} {rc === 1 ? 'Bill' : 'Bills'}
+                              </Button>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
@@ -2109,20 +2361,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                         >
                           <Eye className="h-3.5 w-3.5" /> {entryCount > 1 ? `Entries (${entryCount})` : exp.expense_type === 'outstation' ? 'Breakdown' : 'Details'}
                         </Button>
-                        {entryCount <= 1 && exp.receipt_url && exp.expense_type !== 'outstation' && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setPreviewUrl(exp.receipt_url!);
-                            }}
-                            className="h-7 w-7 p-0 text-orange-600 hover:text-orange-800 hover:bg-orange-50"
-                            title="View Receipt"
-                          >
-                            <Paperclip className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
+                        {(() => {
+                          const rc = collectClaimReceipts(exp, rowEntries).length;
+                          if (rc === 0) return null;
+                          return (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openClaimReceipts(exp);
+                              }}
+                              className="h-7 text-[11px] px-2 gap-1 text-orange-700 border-orange-200 bg-orange-50/70 hover:bg-orange-100 font-semibold"
+                              title="View all attached bills"
+                            >
+                              <Paperclip className="h-3 w-3" /> {rc}
+                            </Button>
+                          );
+                        })()}
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
@@ -2547,48 +2803,17 @@ export default function ExpensesPage({ session }: { session: any }) {
                   />
                 </div>
 
-                {/* Optional Receipt Upload for Local */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-                      <Paperclip className="h-3.5 w-3.5 text-slate-500" />
-                      <span>{localVehicle === 'auto' ? 'Upload Bill (Optional)' : 'Upload Fuel Bill / Toll Slip (Optional)'}</span>
-                    </Label>
-                    <span className="text-[10px] text-slate-400">Max 2MB (JPG, PNG, PDF)</span>
-                  </div>
-                  <Input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                    onChange={(e) => {
-                      const selected = e.target.files?.[0];
-                      if (!selected) {
-                        setLocalReceiptFile(null);
-                        return;
-                      }
-                      const check = validateReceiptFile(selected);
-                      if (!check.valid) {
-                        toast({ title: 'File Error', description: check.error, variant: 'destructive' });
-                        e.target.value = '';
-                        setLocalReceiptFile(null);
-                        return;
-                      }
-                      setLocalReceiptFile(selected);
-                    }}
-                    className="h-9 text-xs bg-white cursor-pointer"
-                  />
-                  {localReceiptFile ? (
-                    <div className="flex items-center justify-between p-2 bg-emerald-50 border border-emerald-200 rounded-md text-[11px] text-emerald-700 font-medium">
-                      <span className="truncate max-w-[320px]">✓ {localReceiptFile.name} ({(localReceiptFile.size / 1024).toFixed(1)} KB)</span>
-                      <button type="button" onClick={() => setLocalReceiptFile(null)} className="text-rose-600 font-bold px-1">✕</button>
-                    </div>
-                  ) : existingLocalReceiptUrl ? (
-                    <div className="flex items-center justify-between p-2 bg-blue-50 border border-blue-200 rounded-md text-[11px] text-blue-700 font-medium">
-                      <button type="button" onClick={() => setPreviewUrl(existingLocalReceiptUrl)} className="flex items-center gap-1 hover:underline">
-                        <Eye className="h-3 w-3" /> Existing receipt attached (View)
-                      </button>
-                      <button type="button" onClick={() => setExistingLocalReceiptUrl(null)} className="text-rose-600 font-bold px-1">Remove</button>
-                    </div>
-                  ) : null}
+                {/* Optional Multi-File Receipt Upload for Local */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                  {renderMultiReceiptField({
+                    label: localVehicle === 'auto' ? 'Upload Bill(s) (Optional)' : 'Upload Fuel Bill / Toll Slip(s) (Optional)',
+                    fieldKey: 'local',
+                    existingUrls: existingLocalReceiptUrls,
+                    newFiles: localReceiptFiles,
+                    onRemoveExisting: (url) => setExistingLocalReceiptUrls((prev) => prev.filter((u) => u !== url)),
+                    onAddFiles: (files) => setLocalReceiptFiles((prev) => [...prev, ...files]),
+                    onRemoveNew: (idx) => setLocalReceiptFiles((prev) => prev.filter((_, i) => i !== idx)),
+                  })}
                 </div>
               </div>
             )}
@@ -2760,35 +2985,15 @@ export default function ExpensesPage({ session }: { session: any }) {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-[11px] text-slate-500">Travel Ticket / Bill (Optional)</Label>
-                    <Input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const check = validateReceiptFile(file);
-                          if (!check.valid) {
-                            toast({ title: 'Invalid File', description: check.error, variant: 'destructive' });
-                            e.target.value = '';
-                            setTravelBillFile(null);
-                            return;
-                          }
-                          setTravelBillFile(file);
-                        } else {
-                          setTravelBillFile(null);
-                        }
-                      }}
-                      className="h-8 text-[11px] cursor-pointer"
-                    />
-                    {travelBillFile && (
-                      <div className="flex items-center justify-between text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
-                        <span className="truncate max-w-[260px]">✓ {travelBillFile.name}</span>
-                        <button type="button" onClick={() => setTravelBillFile(null)} className="text-rose-600 font-bold">✕</button>
-                      </div>
-                    )}
-                  </div>
+                  {renderMultiReceiptField({
+                    label: 'Travel Ticket / Bill(s) (Optional)',
+                    fieldKey: 'travel',
+                    existingUrls: existingTravelReceiptUrls,
+                    newFiles: travelBillFiles,
+                    onRemoveExisting: (url) => setExistingTravelReceiptUrls((prev) => prev.filter((u) => u !== url)),
+                    onAddFiles: (files) => setTravelBillFiles((prev) => [...prev, ...files]),
+                    onRemoveNew: (idx) => setTravelBillFiles((prev) => prev.filter((_, i) => i !== idx)),
+                  })}
                 </div>
 
                 {/* Sub-Card 2: Hotel / Stay */}
@@ -2838,35 +3043,15 @@ export default function ExpensesPage({ session }: { session: any }) {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-[11px] text-slate-500">Hotel Invoice / Receipt (Optional)</Label>
-                    <Input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const check = validateReceiptFile(file);
-                          if (!check.valid) {
-                            toast({ title: 'Invalid File', description: check.error, variant: 'destructive' });
-                            e.target.value = '';
-                            setHotelBillFile(null);
-                            return;
-                          }
-                          setHotelBillFile(file);
-                        } else {
-                          setHotelBillFile(null);
-                        }
-                      }}
-                      className="h-8 text-[11px] cursor-pointer"
-                    />
-                    {hotelBillFile && (
-                      <div className="flex items-center justify-between text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
-                        <span className="truncate max-w-[260px]">✓ {hotelBillFile.name}</span>
-                        <button type="button" onClick={() => setHotelBillFile(null)} className="text-rose-600 font-bold">✕</button>
-                      </div>
-                    )}
-                  </div>
+                  {renderMultiReceiptField({
+                    label: 'Hotel Invoice / Receipt(s) (Optional)',
+                    fieldKey: 'hotel',
+                    existingUrls: existingHotelReceiptUrls,
+                    newFiles: hotelBillFiles,
+                    onRemoveExisting: (url) => setExistingHotelReceiptUrls((prev) => prev.filter((u) => u !== url)),
+                    onAddFiles: (files) => setHotelBillFiles((prev) => [...prev, ...files]),
+                    onRemoveNew: (idx) => setHotelBillFiles((prev) => prev.filter((_, i) => i !== idx)),
+                  })}
                 </div>
 
                 {/* Sub-Card 3: Food / Meals */}
@@ -2904,35 +3089,15 @@ export default function ExpensesPage({ session }: { session: any }) {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-[11px] text-slate-500">Food Bills / Restaurant Slips (Optional)</Label>
-                    <Input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const check = validateReceiptFile(file);
-                          if (!check.valid) {
-                            toast({ title: 'Invalid File', description: check.error, variant: 'destructive' });
-                            e.target.value = '';
-                            setFoodBillFile(null);
-                            return;
-                          }
-                          setFoodBillFile(file);
-                        } else {
-                          setFoodBillFile(null);
-                        }
-                      }}
-                      className="h-8 text-[11px] cursor-pointer"
-                    />
-                    {foodBillFile && (
-                      <div className="flex items-center justify-between text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
-                        <span className="truncate max-w-[260px]">✓ {foodBillFile.name}</span>
-                        <button type="button" onClick={() => setFoodBillFile(null)} className="text-rose-600 font-bold">✕</button>
-                      </div>
-                    )}
-                  </div>
+                  {renderMultiReceiptField({
+                    label: 'Food Bills / Restaurant Slips (Optional)',
+                    fieldKey: 'food',
+                    existingUrls: existingFoodReceiptUrls,
+                    newFiles: foodBillFiles,
+                    onRemoveExisting: (url) => setExistingFoodReceiptUrls((prev) => prev.filter((u) => u !== url)),
+                    onAddFiles: (files) => setFoodBillFiles((prev) => [...prev, ...files]),
+                    onRemoveNew: (idx) => setFoodBillFiles((prev) => prev.filter((_, i) => i !== idx)),
+                  })}
                 </div>
 
                 {/* Sub-Card 4: Other - Laundry & Other Expenses */}
@@ -2970,35 +3135,15 @@ export default function ExpensesPage({ session }: { session: any }) {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
-                    <Label className="text-[11px] text-slate-500">Other Bills / Laundry Slips (Optional)</Label>
-                    <Input
-                      type="file"
-                      accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const check = validateReceiptFile(file);
-                          if (!check.valid) {
-                            toast({ title: 'Invalid File', description: check.error, variant: 'destructive' });
-                            e.target.value = '';
-                            setOtherBillFile(null);
-                            return;
-                          }
-                          setOtherBillFile(file);
-                        } else {
-                          setOtherBillFile(null);
-                        }
-                      }}
-                      className="h-8 text-[11px] cursor-pointer"
-                    />
-                    {otherBillFile && (
-                      <div className="flex items-center justify-between text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
-                        <span className="truncate max-w-[260px]">✓ {otherBillFile.name}</span>
-                        <button type="button" onClick={() => setOtherBillFile(null)} className="text-rose-600 font-bold">✕</button>
-                      </div>
-                    )}
-                  </div>
+                  {renderMultiReceiptField({
+                    label: 'Other Bills / Laundry Slips (Optional)',
+                    fieldKey: 'other',
+                    existingUrls: existingOtherReceiptUrls,
+                    newFiles: otherBillFiles,
+                    onRemoveExisting: (url) => setExistingOtherReceiptUrls((prev) => prev.filter((u) => u !== url)),
+                    onAddFiles: (files) => setOtherBillFiles((prev) => [...prev, ...files]),
+                    onRemoveNew: (idx) => setOtherBillFiles((prev) => prev.filter((_, i) => i !== idx)),
+                  })}
                 </div>
 
                 {/* Sub-Card 5: Create New Expense Option */}
@@ -3078,41 +3223,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                             />
                           </div>
 
-                          <div className="space-y-1">
-                            <Label className="text-[11px] text-slate-500">Bill / Receipt (Optional)</Label>
-                            <Input
-                              type="file"
-                              accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf,image/jpeg,image/png,image/bmp,image/webp,application/pdf"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) {
-                                  const check = validateReceiptFile(file);
-                                  if (!check.valid) {
-                                    toast({ title: 'Invalid File', description: check.error, variant: 'destructive' });
-                                    e.target.value = '';
-                                    updateCustomOutstationItem(cItem.id, { file: null });
-                                    return;
-                                  }
-                                  updateCustomOutstationItem(cItem.id, { file });
-                                } else {
-                                  updateCustomOutstationItem(cItem.id, { file: null });
-                                }
-                              }}
-                              className="h-8 text-[11px] cursor-pointer"
-                            />
-                            {cItem.file && (
-                              <div className="flex items-center justify-between text-[11px] text-emerald-700 bg-emerald-50 px-2 py-1 rounded">
-                                <span className="truncate max-w-[260px]">✓ {cItem.file.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => updateCustomOutstationItem(cItem.id, { file: null })}
-                                  className="text-rose-600 font-bold"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                          {renderMultiReceiptField({
+                            label: `${cItem.name.trim() || `Custom Option #${idx + 1}`} — Bill / Receipt(s) (Optional)`,
+                            fieldKey: 'custom',
+                            existingUrls: cItem.existingReceiptUrls,
+                            newFiles: cItem.files,
+                            onRemoveExisting: (url) =>
+                              updateCustomOutstationItem(cItem.id, {
+                                existingReceiptUrls: cItem.existingReceiptUrls.filter((u) => u !== url),
+                              }),
+                            onAddFiles: (files) =>
+                              updateCustomOutstationItem(cItem.id, {
+                                files: [...cItem.files, ...files],
+                              }),
+                            onRemoveNew: (fIdx) =>
+                              updateCustomOutstationItem(cItem.id, {
+                                files: cItem.files.filter((_, i) => i !== fIdx),
+                              }),
+                          })}
                         </div>
                       ))}
                     </div>
@@ -3241,36 +3369,24 @@ export default function ExpensesPage({ session }: { session: any }) {
                           />
                         </div>
                         <div>
-                          <Label className="text-xs font-semibold text-slate-700">Bill / Receipt (Optional, Max 2MB)</Label>
-                          <div className="mt-1 flex items-center gap-2 flex-wrap">
-                            <Input
-                              type="file"
-                              accept=".jpg,.jpeg,.png,.bmp,.webp,.pdf"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0] || null;
-                                if (file) {
-                                  const v = validateReceiptFile(file);
-                                  if (!v.valid) {
-                                    toast({ title: 'Invalid File', description: v.error, variant: 'destructive' });
-                                    e.target.value = '';
-                                    return;
-                                  }
-                                }
-                                updateOtherEntry(entry.id, { file });
-                              }}
-                              className="text-xs bg-white h-9"
-                            />
-                            {entry.existingReceiptUrl && !entry.file && (
-                              <a
-                                href={entry.existingReceiptUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-xs text-emerald-700 underline font-semibold"
-                              >
-                                View Existing Receipt
-                              </a>
-                            )}
-                          </div>
+                          {renderMultiReceiptField({
+                            label: `Entry #${idx + 1} (${entry.title.trim() || 'Bill'}) — Receipt(s) (Optional)`,
+                            fieldKey: 'manual',
+                            existingUrls: entry.existingReceiptUrls,
+                            newFiles: entry.files,
+                            onRemoveExisting: (url) =>
+                              updateOtherEntry(entry.id, {
+                                existingReceiptUrls: entry.existingReceiptUrls.filter((u) => u !== url),
+                              }),
+                            onAddFiles: (files) =>
+                              updateOtherEntry(entry.id, {
+                                files: [...entry.files, ...files],
+                              }),
+                            onRemoveNew: (fIdx) =>
+                              updateOtherEntry(entry.id, {
+                                files: entry.files.filter((_, i) => i !== fIdx),
+                              }),
+                          })}
                         </div>
                       </div>
                     </div>
@@ -3468,16 +3584,20 @@ export default function ExpensesPage({ session }: { session: any }) {
                             <span className="font-bold text-sm text-slate-900 mr-1">
                               ₹{Number(entry.amount || 0).toLocaleString('en-IN')}
                             </span>
-                            {entry.receipt_url && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setPreviewUrl(entry.receipt_url)}
-                                className="h-7 text-[11px] px-2 gap-1 text-orange-600 border-orange-200"
-                              >
-                                <Eye className="h-3 w-3" /> Bill
-                              </Button>
-                            )}
+                            {(() => {
+                              const eUrls = extractReceiptUrls(entry, modalEntries.length === 1 ? selectedDetailRecord.receipt_url : null);
+                              if (eUrls.length === 0) return null;
+                              return (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openClaimReceipts(selectedDetailRecord, eUrls[0], selectedDetailRecord.expense_type === 'travel_km' ? 'local' : 'manual', idx)}
+                                  className="h-7 text-[11px] px-2 gap-1 text-orange-700 border-orange-200"
+                                >
+                                  <Eye className="h-3 w-3" /> {eUrls.length} {eUrls.length === 1 ? 'Bill' : 'Bills'}
+                                </Button>
+                              );
+                            })()}
                             {isEditable && (
                               <>
                                 <Button
@@ -3513,6 +3633,10 @@ export default function ExpensesPage({ session }: { session: any }) {
                             {entry.description}
                           </p>
                         )}
+                        <InlineReceiptStrip
+                          receipts={collectClaimReceipts(selectedDetailRecord, modalEntries).filter((r) => r.tripIndex === idx)}
+                          onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                        />
                       </div>
                     );
                   })}
@@ -3593,154 +3717,164 @@ export default function ExpensesPage({ session }: { session: any }) {
                           </div>
                         </div>
 
-                        <div className="space-y-1.5">
+                        {(() => {
+                          const tripReceipts = collectOutstationTripReceipts(trip, tripIdx);
+                          const byField = (fk: ClaimReceiptItem['fieldKey'], exactLabel?: string) =>
+                            tripReceipts.filter(
+                              (r) => r.fieldKey === fk && (!exactLabel || r.fieldLabel === exactLabel)
+                            );
+                          const travelRecs = byField('travel');
+                          const hotelRecs = byField('hotel');
+                          const foodRecs = byField('food');
+                          const otherRecs = byField('other');
+                          return (
+                        <div className="space-y-2">
                           {/* 1. Travel */}
-                          <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Plane className="h-4 w-4 text-blue-600 shrink-0" />
-                              <div>
-                                <span className="font-bold text-slate-800">Travel Fare / Tickets</span>
-                                <p className="text-[11px] text-slate-500">
-                                  {items?.travel?.mode || 'Travel'}
-                                  {items?.travel?.booking_ref ? ` • Ref: ${items.travel.booking_ref}` : ''}
-                                </p>
+                          <div className="p-2.5 border border-blue-200/80 rounded-lg bg-white space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <Plane className="h-4 w-4 text-blue-600 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">1. Travel Fare / Tickets</span>
+                                  <p className="text-[11px] text-slate-500">
+                                    {items?.travel?.mode || 'Travel'}
+                                    {items?.travel?.booking_ref ? ` • Ref: ${items.travel.booking_ref}` : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Badge className={travelRecs.length > 0 ? 'bg-blue-100 text-blue-800 border-blue-200 text-[10px]' : 'bg-slate-100 text-slate-500 border-slate-200 text-[10px]'}>
+                                  {travelRecs.length > 0 ? `${travelRecs.length} ${travelRecs.length === 1 ? 'Bill' : 'Bills'}` : 'No Bill'}
+                                </Badge>
+                                <span className="font-bold text-slate-900">
+                                  ₹{(items?.travel?.amount || 0).toLocaleString('en-IN')}
+                                </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-900">
-                                ₹{(items?.travel?.amount || 0).toLocaleString('en-IN')}
-                              </span>
-                              {items?.travel?.receipt_url && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setPreviewUrl(items.travel.receipt_url)}
-                                  className="h-6 text-[11px] px-2 gap-1 text-blue-600 border-blue-200"
-                                >
-                                  <Eye className="h-3 w-3" /> Bill
-                                </Button>
-                              )}
-                            </div>
+                            <InlineReceiptStrip
+                              receipts={travelRecs}
+                              onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                            />
                           </div>
 
                           {/* 2. Hotel */}
-                          <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Hotel className="h-4 w-4 text-purple-600 shrink-0" />
-                              <div>
-                                <span className="font-bold text-slate-800">Hotel / Lodging</span>
-                                <p className="text-[11px] text-slate-500">
-                                  {items?.hotel?.hotel_name || 'Hotel Stay'}
-                                  {items?.hotel?.nights ? ` • ${items.hotel.nights} Nights` : ''}
-                                </p>
+                          <div className="p-2.5 border border-purple-200/80 rounded-lg bg-white space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <Hotel className="h-4 w-4 text-purple-600 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">2. Hotel / Lodging</span>
+                                  <p className="text-[11px] text-slate-500">
+                                    {items?.hotel?.hotel_name || 'Hotel Stay'}
+                                    {items?.hotel?.nights ? ` • ${items.hotel.nights} Nights` : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Badge className={hotelRecs.length > 0 ? 'bg-purple-100 text-purple-800 border-purple-200 text-[10px]' : 'bg-slate-100 text-slate-500 border-slate-200 text-[10px]'}>
+                                  {hotelRecs.length > 0 ? `${hotelRecs.length} ${hotelRecs.length === 1 ? 'Bill' : 'Bills'}` : 'No Bill'}
+                                </Badge>
+                                <span className="font-bold text-slate-900">
+                                  ₹{(items?.hotel?.amount || 0).toLocaleString('en-IN')}
+                                </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-900">
-                                ₹{(items?.hotel?.amount || 0).toLocaleString('en-IN')}
-                              </span>
-                              {items?.hotel?.receipt_url && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setPreviewUrl(items.hotel.receipt_url)}
-                                  className="h-6 text-[11px] px-2 gap-1 text-purple-600 border-purple-200"
-                                >
-                                  <Eye className="h-3 w-3" /> Bill
-                                </Button>
-                              )}
-                            </div>
+                            <InlineReceiptStrip
+                              receipts={hotelRecs}
+                              onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                            />
                           </div>
 
                           {/* 3. Food */}
-                          <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Utensils className="h-4 w-4 text-emerald-600 shrink-0" />
-                              <div>
-                                <span className="font-bold text-slate-800">Food / Meals</span>
-                                <p className="text-[11px] text-slate-500">
-                                  {items?.food?.description || 'Tour meals'}
-                                </p>
+                          <div className="p-2.5 border border-emerald-200/80 rounded-lg bg-white space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <Utensils className="h-4 w-4 text-emerald-600 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">3. Food / Meals</span>
+                                  <p className="text-[11px] text-slate-500">
+                                    {items?.food?.description || 'Tour meals'}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Badge className={foodRecs.length > 0 ? 'bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px]' : 'bg-slate-100 text-slate-500 border-slate-200 text-[10px]'}>
+                                  {foodRecs.length > 0 ? `${foodRecs.length} ${foodRecs.length === 1 ? 'Bill' : 'Bills'}` : 'No Bill'}
+                                </Badge>
+                                <span className="font-bold text-slate-900">
+                                  ₹{(items?.food?.amount || 0).toLocaleString('en-IN')}
+                                </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-900">
-                                ₹{(items?.food?.amount || 0).toLocaleString('en-IN')}
-                              </span>
-                              {items?.food?.receipt_url && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setPreviewUrl(items.food.receipt_url)}
-                                  className="h-6 text-[11px] px-2 gap-1 text-emerald-600 border-emerald-200"
-                                >
-                                  <Eye className="h-3 w-3" /> Bill
-                                </Button>
-                              )}
-                            </div>
+                            <InlineReceiptStrip
+                              receipts={foodRecs}
+                              onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                            />
                           </div>
 
                           {/* 4. Other */}
-                          <div className="p-2.5 border rounded-lg bg-white flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              <Shirt className="h-4 w-4 text-cyan-600 shrink-0" />
-                              <div>
-                                <span className="font-bold text-slate-800">Other (Laundry & Miscellaneous)</span>
-                                <p className="text-[11px] text-slate-500">
-                                  {items?.other?.description || 'Incidentals, laundry, local transit'}
-                                </p>
+                          <div className="p-2.5 border border-cyan-200/80 rounded-lg bg-white space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <Shirt className="h-4 w-4 text-cyan-600 shrink-0" />
+                                <div>
+                                  <span className="font-bold text-slate-800">4. Other (Laundry & Miscellaneous)</span>
+                                  <p className="text-[11px] text-slate-500">
+                                    {items?.other?.description || 'Incidentals, laundry, local transit'}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Badge className={otherRecs.length > 0 ? 'bg-cyan-100 text-cyan-800 border-cyan-200 text-[10px]' : 'bg-slate-100 text-slate-500 border-slate-200 text-[10px]'}>
+                                  {otherRecs.length > 0 ? `${otherRecs.length} ${otherRecs.length === 1 ? 'Bill' : 'Bills'}` : 'No Bill'}
+                                </Badge>
+                                <span className="font-bold text-slate-900">
+                                  ₹{(items?.other?.amount || 0).toLocaleString('en-IN')}
+                                </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-900">
-                                ₹{(items?.other?.amount || 0).toLocaleString('en-IN')}
-                              </span>
-                              {items?.other?.receipt_url && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setPreviewUrl(items.other.receipt_url)}
-                                  className="h-6 text-[11px] px-2 gap-1 text-cyan-600 border-cyan-200"
-                                >
-                                  <Eye className="h-3 w-3" /> Bill
-                                </Button>
-                              )}
-                            </div>
+                            <InlineReceiptStrip
+                              receipts={otherRecs}
+                              onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                            />
                           </div>
 
                           {/* Custom Created Items */}
                           {Array.isArray(items?.custom_items) &&
-                            items.custom_items.map((cItem: any, idx: number) => (
+                            items.custom_items.map((cItem: any, idx: number) => {
+                              const cLabel = `Custom: ${(cItem.name || `Custom Option #${idx + 1}`).trim()}`;
+                              const cRecs = byField('custom', cLabel);
+                              return (
                               <div
                                 key={cItem.id || idx}
-                                className="p-2.5 border border-orange-200 rounded-lg bg-orange-50/40 flex items-center justify-between"
+                                className="p-2.5 border border-orange-200 rounded-lg bg-orange-50/40 space-y-2"
                               >
-                                <div className="flex items-center gap-2">
-                                  <Tag className="h-4 w-4 text-orange-600 shrink-0" />
-                                  <div>
-                                    <span className="font-bold text-slate-800">{cItem.name}</span>
-                                    {cItem.description && (
-                                      <p className="text-[11px] text-slate-500">{cItem.description}</p>
-                                    )}
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div className="flex items-center gap-2">
+                                    <Tag className="h-4 w-4 text-orange-600 shrink-0" />
+                                    <div>
+                                      <span className="font-bold text-slate-800">{cItem.name}</span>
+                                      {cItem.description && (
+                                        <p className="text-[11px] text-slate-500">{cItem.description}</p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <Badge className={cRecs.length > 0 ? 'bg-orange-100 text-orange-800 border-orange-200 text-[10px]' : 'bg-slate-100 text-slate-500 border-slate-200 text-[10px]'}>
+                                      {cRecs.length > 0 ? `${cRecs.length} ${cRecs.length === 1 ? 'Bill' : 'Bills'}` : 'No Bill'}
+                                    </Badge>
+                                    <span className="font-bold text-slate-900">
+                                      ₹{Number(cItem.amount || 0).toLocaleString('en-IN')}
+                                    </span>
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-bold text-slate-900">
-                                    ₹{Number(cItem.amount || 0).toLocaleString('en-IN')}
-                                  </span>
-                                  {cItem.receipt_url && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => setPreviewUrl(cItem.receipt_url)}
-                                      className="h-6 text-[11px] px-2 gap-1 text-orange-600 border-orange-200"
-                                    >
-                                      <Eye className="h-3 w-3" /> Bill
-                                    </Button>
-                                  )}
-                                </div>
+                                <InlineReceiptStrip
+                                  receipts={cRecs}
+                                  onOpenReceipt={(item) => openClaimReceipts(selectedDetailRecord, item.url, item.fieldKey, item.tripIndex)}
+                                />
                               </div>
-                            ))}
+                              );
+                            })}
 
                           {/* 5. DA (only shown for legacy records with DA > 0) */}
                           {(items?.da?.amount || 0) > 0 && (
@@ -3761,6 +3895,8 @@ export default function ExpensesPage({ session }: { session: any }) {
                             </div>
                           )}
                         </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}
@@ -3906,33 +4042,16 @@ export default function ExpensesPage({ session }: { session: any }) {
         </DialogContent>
       </Dialog>
 
-      {/* ================= RECEIPT PREVIEW DIALOG ================= */}
-      <Dialog open={!!previewUrl} onOpenChange={(open) => !open && setPreviewUrl(null)}>
-        <DialogContent className="max-w-xl max-h-[85vh] p-0 overflow-hidden flex flex-col">
-          <DialogHeader className="p-4 border-b">
-            <DialogTitle className="text-sm font-bold flex items-center justify-between">
-              Expense Receipt
-              {previewUrl && (
-                <a
-                  href={previewUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs font-normal text-orange-600 flex items-center gap-1 hover:underline"
-                >
-                  Open in New Tab <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="p-4 flex-1 overflow-auto flex items-center justify-center bg-slate-900/5">
-            {previewUrl?.toLowerCase().includes('.pdf') ? (
-              <iframe src={previewUrl} className="w-full h-[60vh] border rounded" />
-            ) : (
-              <img src={previewUrl || ''} alt="Receipt" className="max-h-[60vh] object-contain rounded shadow" />
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* ================= FULL-BILL RECEIPT VIEWER DIALOG ================= */}
+      <ReceiptViewerDialog
+        open={viewerState.open}
+        onClose={() => setViewerState((prev) => ({ ...prev, open: false }))}
+        receipts={viewerState.receipts}
+        activeIndex={viewerState.index}
+        onChangeIndex={(idx) => setViewerState((prev) => ({ ...prev, index: idx }))}
+        claimNumber={viewerState.claimNumber}
+        employeeName={viewerState.employeeName}
+      />
 
       {/* Mobile Floating Action Button (Always visible on mobile) */}
       <button

@@ -397,7 +397,7 @@ export default function Dashboard({ session }: { session: any }) {
 
         const attendances = allAttendancesData || [];
         const attSet = new Set(attendances.map(a => a.date));
-        const DEFAULT_ANNUAL: Record<string, number> = { casual: 12, sick: 5, el_pl: 0, comp_off: 0 };
+        const DEFAULT_ANNUAL: Record<string, number> = { casual: 12, sick: 5, el_pl: 15, comp_off: 0 };
 
         let leavesLeft = 0;
         ["casual", "sick", "el_pl", "comp_off"].forEach((t) => {
