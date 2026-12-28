@@ -4,6 +4,7 @@ export interface GeoLocationResult {
   address: string;
   accuracy?: number | null;
   source: 'gps' | 'wifi' | 'fallback';
+  errorReason?: 'denied' | 'unavailable' | 'timeout' | 'unsupported' | 'out_of_india';
 }
 
 /**
@@ -119,16 +120,21 @@ export async function reverseGeocodeFree(lat: number, lng: number): Promise<stri
 export async function captureAccurateLocation(): Promise<GeoLocationResult> {
   let coords: { lat: number; lng: number; accuracy: number } | null = null;
   let detectedSource: 'gps' | 'wifi' | 'fallback' = 'fallback';
+  let lastErrorCode: number | null = null;
+  let outOfIndia = false;
+
+  const getPosition = (options: PositionOptions) =>
+    new Promise<GeolocationPosition>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, options);
+    });
 
   if (typeof navigator !== 'undefined' && navigator.geolocation) {
-    // Attempt 1: High Accuracy (Direct satellite GPS on Mobile, precise WiFi on Laptops)
+    // Attempt 1: High Accuracy (Direct satellite GPS on Mobile, fresh fix up to 15s old)
     try {
-      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 12000,
-          maximumAge: 0, // Fresh fix only, no stale cache
-        });
+      const pos = await getPosition({
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 15000,
       });
 
       coords = {
@@ -136,32 +142,57 @@ export async function captureAccurateLocation(): Promise<GeoLocationResult> {
         lng: pos.coords.longitude,
         accuracy: pos.coords.accuracy || 9999,
       };
-      // On mobile devices with GPS, accuracy is typically <= 25 meters
       detectedSource = pos.coords.accuracy && pos.coords.accuracy <= 50 ? 'gps' : 'wifi';
     } catch (err: any) {
-      console.warn('High accuracy geolocation failed, attempting standard triangulation:', err?.message);
+      lastErrorCode = typeof err?.code === 'number' ? err.code : null;
+      console.warn('High accuracy geolocation failed, attempting network triangulation:', err?.message);
 
-      // Attempt 2: Standard Accuracy (WiFi triangulation)
-      try {
-        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
+      // Do not waste time retrying if user explicitly denied permission (code === 1)
+      if (lastErrorCode !== 1) {
+        // Attempt 2: Network / WiFi / Cell Tower triangulation (works indoors & battery-saver mode)
+        try {
+          const pos = await getPosition({
             enableHighAccuracy: false,
-            timeout: 6000,
-            maximumAge: 30000,
+            timeout: 12000,
+            maximumAge: 120000,
           });
-        });
 
-        coords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy || 9999,
-        };
-        detectedSource = 'wifi';
-      } catch (err2: any) {
-        console.warn('Standard geolocation also unavailable:', err2?.message);
-        coords = null;
+          coords = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy || 9999,
+          };
+          detectedSource = 'wifi';
+        } catch (err2: any) {
+          lastErrorCode = typeof err2?.code === 'number' ? err2.code : lastErrorCode;
+          console.warn('Standard geolocation unavailable, trying cached OS fix:', err2?.message);
+
+          // Attempt 3: Last-known OS location (up to 10 min old) for indoor / low-battery phones
+          if (lastErrorCode !== 1) {
+            try {
+              const pos = await getPosition({
+                enableHighAccuracy: false,
+                timeout: 8000,
+                maximumAge: 600000,
+              });
+
+              coords = {
+                lat: pos.coords.latitude,
+                lng: pos.coords.longitude,
+                accuracy: pos.coords.accuracy || 9999,
+              };
+              detectedSource = 'wifi';
+            } catch (err3: any) {
+              lastErrorCode = typeof err3?.code === 'number' ? err3.code : lastErrorCode;
+              console.warn('Cached geolocation also unavailable:', err3?.message);
+              coords = null;
+            }
+          }
+        }
       }
     }
+  } else {
+    lastErrorCode = -1; // Geolocation API unsupported
   }
 
   // Strict India Boundary Sanity Check:
@@ -169,6 +200,7 @@ export async function captureAccurateLocation(): Promise<GeoLocationResult> {
   if (coords && !isInsideIndia(coords.lat, coords.lng)) {
     console.warn(`Erroneous foreign coordinates rejected [${coords.lat}, ${coords.lng}]. Discarding to prevent Russia/Morocco false readings.`);
     coords = null;
+    outOfIndia = true;
   }
 
   // If real device coordinates were obtained and verified inside India:
@@ -196,12 +228,54 @@ export async function captureAccurateLocation(): Promise<GeoLocationResult> {
     };
   }
 
-  // Clean fallback when device location is not available or denied
+  // Clear, actionable fallback message indicating the actual reason location was unavailable
+  if (outOfIndia) {
+    return {
+      lat: null,
+      lng: null,
+      address: 'Mobile Check-In (GPS Outside Service Region)',
+      accuracy: null,
+      source: 'fallback',
+      errorReason: 'out_of_india',
+    };
+  }
+  if (lastErrorCode === 1) {
+    return {
+      lat: null,
+      lng: null,
+      address: 'Mobile Check-In (Location Permission Denied)',
+      accuracy: null,
+      source: 'fallback',
+      errorReason: 'denied',
+    };
+  }
+  if (lastErrorCode === 2) {
+    return {
+      lat: null,
+      lng: null,
+      address: 'Mobile Check-In (Phone GPS / Location Off)',
+      accuracy: null,
+      source: 'fallback',
+      errorReason: 'unavailable',
+    };
+  }
+  if (lastErrorCode === 3) {
+    return {
+      lat: null,
+      lng: null,
+      address: 'Mobile Check-In (Weak GPS Signal / Timed Out)',
+      accuracy: null,
+      source: 'fallback',
+      errorReason: 'timeout',
+    };
+  }
+
   return {
     lat: null,
     lng: null,
-    address: 'Workplace Device / Web Check-In (Location Sensor Unavailable)',
+    address: 'Mobile Check-In (Location Not Supported)',
     accuracy: null,
     source: 'fallback',
+    errorReason: 'unsupported',
   };
 }

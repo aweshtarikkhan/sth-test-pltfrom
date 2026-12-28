@@ -615,6 +615,22 @@ export default function Dashboard({ session }: { session: any }) {
         toast({ title: 'Capturing Location...', description: 'Acquiring precise coordinates from your device...' });
         locationData = await captureAccurateLocation();
         setCapturingLocation(false);
+
+        if (locationData?.source === 'fallback') {
+          const reasonMsg =
+            locationData.errorReason === 'denied'
+              ? 'Please allow Location permission in your browser settings to record your exact address.'
+              : locationData.errorReason === 'unavailable'
+              ? 'Please turn ON GPS / Location on your phone (and check Battery Saver mode).'
+              : locationData.errorReason === 'timeout'
+              ? 'GPS signal was weak indoors. Move near a window or turn on WiFi/High Accuracy location.'
+              : 'Your device could not share location automatically.';
+          toast({
+            title: 'Location Not Captured',
+            description: reasonMsg,
+            variant: 'destructive',
+          });
+        }
       }
 
       if (type === 'in') {
